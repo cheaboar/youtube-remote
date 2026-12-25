@@ -3,16 +3,12 @@
   const R = globalThis.YouTubeRemote;
   if (!R) return;
   const top = window === window.top;
-  // YouTube and the playback pages (Douyin, Bilibili, Youku) spend a double tap of the confirm key
-  // on their command panels, so the browser entry needs a third tap there; every other page enters
-  // on a double tap. The check is dynamic because these sites navigate and swap layouts in place.
-  const onYouTube = /^https:\/\/www\.youtube\.com\//.test(location.href);
-  const onDouyinPlayer = () => /^https:\/\/www\.douyin\.com\/(video|note)\//.test(location.href);
-  const onBilibiliPlayer = () => /^https:\/\/www\.bilibili\.com\/video\//.test(location.href);
-  const onYoukuPlayer = () => /^https:\/\/v\.youku\.com\//.test(location.href) ||
-    /^https:\/\/www\.youku\.com\/v_show\//.test(location.href);
-  const onPlaybackPage = () => onDouyinPlayer() || onBilibiliPlayer() || onYoukuPlayer();
-  const entryTaps = () => onYouTube || onPlaybackPage() ? 3 : 2;
+  // The supported video sites reserve the confirm key's double tap for page-specific actions and
+  // command panels. Require a third tap across all of their pages so a double tap can never enter
+  // browser mode there; every other page still enters on a double tap.
+  const site = R.videoSite(location.href);
+  const onYouTube = site === "youtube";
+  const entryTaps = () => site ? 3 : 2;
   // The background reinjects these files into tabs that were open before the extension was
   // installed, updated or reloaded. A live controller simply reconnects; a stale one (its runtime
   // is gone but its page listeners still run) is disposed so it stops swallowing remote keys.
@@ -36,6 +32,7 @@
   let hostActive = false;
   let requestSeq = 0;
   const entry = R.createTapCounter();
+  let entryRoute = "";
   // On the three-tap sites the second tap opens the command panel, so the tap that actually
   // completes the gesture lands on an open panel and usually comes after the double interval
   // (the panel is already on screen). That last press gets its own, longer window; any other key
@@ -409,6 +406,13 @@
   }
   function onKeyDown(event) {
     if (disposed || !runtimeAlive()) return;
+    // A tap sequence belongs to one page. SPA navigation can replace the page without a blur,
+    // so never let two taps before navigation combine with a third tap on the destination.
+    if (entry.waiting && entryRoute !== location.href) {
+      entry.reset();
+      entryPanelUntil = 0;
+      entryRoute = "";
+    }
     if (event.isComposing || event.keyCode === 229 || event.key === "Process") { entry.reset(); return; }
     const chord = R.chord(event);
     if (states.active) { modeKey(event, chord); return; }
@@ -417,9 +421,11 @@
     if (!chord || chord !== settings.bindings.browser) { entry.reset(); entryPanelUntil = 0; return; }
     if (editable(event.target)) { entry.reset(); return; }
     if (!onYouTube && activatable(event.target)) { entry.reset(); return; }
-    // The command panel keeps its own key grammar. Only the tap that completes the entry gesture
-    // reaches it: on YouTube the second tap opens the panel and the third one enters the mode.
+    // A command panel keeps its own key grammar. Only the tap that completes the entry gesture
+    // reaches it: on video sites the second tap may open a panel and the third one enters the mode.
     const panelOpen = !!bridge?.entryAllowed && !bridge.entryAllowed();
+    if (panelOpen && (event.repeat || bridge?.managingPins?.())) return;
+    const panelAvailable = bridge?.entryHasPanel?.() !== false;
     const required = entryTaps();
     // Completing the gesture on an already-open panel: the press may come after the double
     // interval, because the panel has been visible since the second tap. Enter the mode instead
@@ -433,6 +439,7 @@
       return;
     }
     if (panelOpen && entry.count < required - 1) { entry.reset(); entryPanelUntil = 0; return; }
+    if (!entry.waiting) entryRoute = location.href;
     const taps = entry.press(event, settings.doubleInterval);
     if (taps < required) {
       // The second tap of a three-tap entry arms the longer window for the completing press.
@@ -441,9 +448,15 @@
       if (taps === 1 && chord !== settings.bindings.confirm) bridge?.entryPressed?.();
       return;
     }
-    // Sharing the confirm key means the second tap opens the panel and the third one closes it;
-    // if no panel is open, this press belongs to the page instead of a stale earlier double tap.
-    if (required === 3 && !panelOpen && chord === settings.bindings.confirm) { entry.reset(); entryPanelUntil = 0; return; }
+    // Where the site has a command panel, a three-tap gesture must pass through that panel. A
+    // stale pair of taps must not combine with a later confirm after the panel has already closed.
+    if (required === 3 && !panelOpen && chord === settings.bindings.confirm && panelAvailable) {
+      entry.reset();
+      entryPanelUntil = 0;
+      return;
+    }
+    // Three taps are the complete gesture on every supported video-site page, including list pages
+    // that have no command panel. The site controller has already cancelled its delayed action.
     entry.reset();
     consume(event);
     bridge?.entryPressed?.();
@@ -631,48 +644,41 @@
     send({ type: "remote:browser-state" }).then((result) => { if (result?.state) applyState(result.state); });
   }
 
-  const STYLE = `
-    :host{position:fixed;right:24px;top:50%;transform:translateY(-50%);z-index:2147483647;pointer-events:none;color-scheme:light;
-      font:400 16px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","PingFang SC",sans-serif;
-      color:#34363b;-webkit-font-smoothing:antialiased}
-    *{box-sizing:border-box}
-    .panel{position:relative;display:flex;flex-direction:column;width:min(400px,calc(100vw - 48px));max-height:calc(100vh - 40px);overflow:hidden;padding:22px;
-      background:linear-gradient(145deg,rgba(255,255,255,.32),rgba(255,255,255,.06) 65%),rgba(246,247,249,.84);
-      -webkit-backdrop-filter:blur(32px) saturate(145%);backdrop-filter:blur(32px) saturate(145%);
-      border:1px solid rgba(255,255,255,.78);border-radius:26px;
-      box-shadow:0 18px 58px rgba(24,28,36,.14),0 3px 12px rgba(24,28,36,.05),inset 0 1px 0 rgba(255,255,255,.98),inset 0 -1px 0 rgba(32,36,44,.045)}
-    h2{flex-shrink:0;font-size:20px;font-weight:600;letter-spacing:-.4px;margin:0 0 4px}
-    .meta{flex-shrink:0;margin:0;color:#575b63;font-size:13px;font-variant-numeric:tabular-nums}
-    .current{flex-shrink:0;margin:10px 0 0;padding:9px 12px;border:1px solid rgba(255,255,255,.5);border-radius:14px;
-      background:rgba(255,255,255,.34);font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  const STYLE = R.PANEL_FRAME + `
+    .meta{margin:0;color:var(--blue);font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+    .current{flex-shrink:0;margin:14px 0 0;padding:10px 12px;border:1px solid white;border-radius:14px;
+      background:#ffffff80;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .groups{flex:none;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:14px 4px 0;
+      border-bottom:1px solid #526c8a38;font-size:17px;font-weight:600;color:var(--muted)}
+    .groups span{text-align:center;padding:6px 0 8px;border-bottom:3px solid transparent;
+      transition:color .16s,border-color .16s}
+    .groups [aria-current=true]{color:var(--blue);border-color:var(--blue)}
     .search{flex-shrink:0;display:flex;margin:12px 0 0}
-    .search[hidden]{display:none}
-    .search input{flex:1;min-width:0;height:40px;padding:0 14px;border:1px solid rgba(88,101,120,.3);border-radius:13px;
-      background:rgba(255,255,255,.74);color:#34363b;font:inherit;font-size:15px;font-weight:500;outline:none;pointer-events:auto}
-    .search input::placeholder{color:#7c818a;font-weight:400}
-    .search input:focus{border-color:#0059bd;box-shadow:0 0 0 3px rgba(0,89,189,.16)}
-    .rows{position:relative;min-height:0;overflow:auto;overscroll-behavior:contain;padding:6px 10px 0;margin:12px -10px 0;isolation:isolate;
-      scrollbar-width:thin;scrollbar-color:rgba(88,101,120,.23) transparent}
-    /* The tabs group is a wheel: three rows stay readable and the neighbours peek in half. */
-    .rows.tabs{overflow:hidden;scrollbar-width:none}
-    .rows.tabs::-webkit-scrollbar{display:none}
-    .rows.tabs.overflowing{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 14px,#000 calc(100% - 14px),transparent);
-      mask-image:linear-gradient(to bottom,transparent,#000 14px,#000 calc(100% - 14px),transparent)}
-    .rows.tabs .row{transition:filter .16s ease}
-    .row{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:38px;padding:4px 0;
-      border-bottom:1px solid rgba(55,59,66,.075);font-size:14px;transition:color .18s ease}
-    .row:last-child{border:0}
+    .search input{flex:1;min-width:0;height:46px;padding:0 14px;border:1px solid #526c8a60;border-radius:13px;
+      background:#ffffffcd;color:inherit;font:inherit;font-size:18px;outline:none;pointer-events:auto}
+    .search input::placeholder{color:var(--muted)}
+    .search input:focus{border-color:var(--blue);box-shadow:0 0 0 3px #0059bd29}
+    .rows{position:relative;min-height:0;max-height:336px;overflow:auto;overscroll-behavior:contain;
+      margin-top:10px;scrollbar-width:none;overflow-anchor:none}
+    .rows::-webkit-scrollbar{display:none}
+    .rows.tabs{overflow:hidden}
+    .rows.tabs.overflowing{mask-image:linear-gradient(to bottom,transparent,#000 12px,#000 calc(100% - 12px),transparent)}
+    .row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:56px;
+      padding:6px 12px;border-radius:14px;transition:filter .16s ease}
     .row>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .row .ordinal{flex-shrink:0;color:#60646c;font-size:12px;font-variant-numeric:tabular-nums}
-    .row.selected{color:#0059bd;font-weight:600}
-    .row.selected .ordinal{color:#0059bd}
-    .footer{margin-top:14px;font-size:12px;line-height:1.7;color:#575b63}
-    .error{color:#92554d}
-    @media(prefers-reduced-motion:reduce){.rows.tabs .row{transition:none}}
-    @supports not (backdrop-filter:blur(1px)){.panel{background:rgba(247,248,250,.97)}}
-    @media(prefers-reduced-transparency:reduce){.panel{background:#f6f7f9}.panel{-webkit-backdrop-filter:none;backdrop-filter:none}}
-    @media(prefers-contrast:more){.panel{background:#f6f7f9;border-color:#858991}.row{border-color:#b6b9c0}.meta,.footer,.row .ordinal{color:#42464d}}
-    @media(max-height:580px){.panel{padding:16px}.row{min-height:32px}h2{font-size:18px}.footer{margin-top:10px}}
+    .row .ordinal{flex-shrink:0;color:var(--muted);font-size:16px;font-variant-numeric:tabular-nums}
+    .row.selected{color:white;background:linear-gradient(110deg,#0868df,var(--blue));font-weight:600}
+    @keyframes focus-in{from{box-shadow:inset 0 0 0 3px #ffffff73}to{box-shadow:inset 0 0 0 0 transparent}}
+    @media(prefers-reduced-motion:no-preference){.row.selected{animation:focus-in .16s ease-out}}
+    .row.selected .ordinal{color:inherit}
+    .footer{flex:none;margin:12px 6px 0;padding:12px 2px 0;border-top:1px solid #526c8a38;color:var(--muted);
+      font-size:16px;line-height:1.6;white-space:pre-line;overflow-wrap:anywhere}
+    .error{color:#a12a18}
+    @media(prefers-reduced-motion:reduce){.row,.groups span{transition:none}}
+    @media(prefers-contrast:more){.row.selected{background:var(--blue)}.groups,.footer{border-color:var(--muted)}}
+    @media(forced-colors:active){.row.selected{outline:3px solid Highlight;outline-offset:-3px}}
+    @media(max-width:440px),(max-height:580px){.row{min-height:44px}.groups{margin-top:6px}
+      .rows{max-height:264px;margin-top:6px}.footer{margin-top:8px;padding-top:8px;font-size:15px}}
   `;
   function ensureHud() {
     if (!top) return null;
@@ -688,9 +694,21 @@
     panel.className = "panel";
     panel.setAttribute("aria-label", "浏览器模式");
     const title = document.createElement("h2");
-    title.textContent = "浏览器模式";
+    title.textContent = "浏览器遥控";
     const meta = document.createElement("p");
     meta.className = "meta";
+    const header = document.createElement("header");
+    header.append(title, meta);
+    const groups = document.createElement("div");
+    groups.className = "groups";
+    groups.setAttribute("role", "group");
+    groups.setAttribute("aria-label", "菜单分类");
+    for (const group of R.BROWSER_GROUPS) {
+      const item = document.createElement("span");
+      item.textContent = group.title;
+      item.dataset.group = group.id;
+      groups.append(item);
+    }
     const current = document.createElement("p");
     current.className = "current";
     // The search box belongs to the HUD so the remote's text or voice input never has to fight
@@ -720,9 +738,9 @@
     rows.setAttribute("aria-label", "页面操作与标签页");
     const footer = document.createElement("p");
     footer.className = "footer";
-    panel.append(title, meta, current, search, rows, footer);
+    panel.append(header, groups, current, search, rows, footer);
     shadow.append(style, panel);
-    hudParts = { meta, current, search, searchField, rows, footer };
+    hudParts = { meta, groups, current, search, searchField, rows, footer };
     return hud;
   }
   function render() {
@@ -753,6 +771,12 @@
     hud.dataset.icons = states.phase === "titles" ? String(states.menuItems.filter(item => typeof item.icon === "string" && item.icon).length) : "";
     const active = states.tabs.find(tab => tab.active);
     const searching = pageMode?.kind === "search";
+    const inMenu = !pageMode && states.phase === "titles";
+    hudParts.groups.hidden = !inMenu;
+    hudParts.current.hidden = inMenu;
+    if (inMenu) for (const item of hudParts.groups.children) {
+      item.setAttribute("aria-current", String(item.dataset.group === states.menuGroup));
+    }
     hudParts.search.hidden = !searching;
     if (searching) {
       if (hudParts.searchField.value !== searchDraft) hudParts.searchField.value = searchDraft;
@@ -824,8 +848,8 @@
       if (selected) selectedRow = row;
       hudParts.rows.append(row);
     };
-    const group = R.BROWSER_GROUPS?.find(item => item.id === states.menuGroup);
-    hudParts.meta.textContent = group?.title || states.menuGroup;
+    const position = states.menuItems.findIndex(item => item.id === states.selectedItemId) + 1;
+    hudParts.meta.textContent = `${position} / ${states.menuItems.length}`;
     for (const item of states.menuItems) {
       const selected = item.id === states.selectedItemId;
       rowFor(selected, item.id === "close" && states.closeArmed ? "再按确认关闭" : item.title || "无标题",
@@ -833,15 +857,15 @@
     }
     hudParts.footer.textContent = states.closeArmed
       ? "再按确认关闭当前标签页 · 其他键取消"
-      : "←→ 切换分组 · ↑↓ 选择 · Enter 执行 · Esc 返回直控";
+      : "←→ 分类　↑↓ 选择　确认执行　返回直控";
     if (pageNotice) hudParts.footer.textContent = pageNotice;
     hudParts.footer.className = "footer";
     if (tabsGroup) paintTabsWindow(selectedRow);
     else if (selectedRow) {
-      const rowBox = selectedRow.getBoundingClientRect();
-      const listBox = hudParts.rows.getBoundingClientRect();
-      if (rowBox.bottom > listBox.bottom - 4) hudParts.rows.scrollTop += rowBox.bottom - listBox.bottom + 4;
-      else if (rowBox.top < listBox.top + 4) hudParts.rows.scrollTop -= listBox.top + 4 - rowBox.top;
+      const list = hudParts.rows;
+      const bottom = selectedRow.offsetTop + selectedRow.offsetHeight;
+      if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+      else if (selectedRow.offsetTop < list.scrollTop) list.scrollTop = selectedRow.offsetTop;
     }
   }
   // Three tabs stay fully readable, the next ones peek in half and blur out towards the edges, and
@@ -851,11 +875,11 @@
     const rows = [...list.children];
     list.classList.toggle("overflowing", rows.length > 3);
     if (!rows.length) { list.style.height = ""; return; }
-    const rowHeight = rows[0].offsetHeight || 38;
+    const rowHeight = rows[0].offsetHeight || 56;
     const full = Math.min(3, rows.length);
     // Two half rows of context make it obvious that the list continues in either direction.
     const peek = rows.length > 3 ? Math.round(rowHeight * 0.64) : 0;
-    list.style.height = `${full * rowHeight + peek + 6}px`;
+    list.style.height = `${full * rowHeight + peek}px`;
     if (selectedRow) list.scrollTop = selectedRow.offsetTop - (list.clientHeight - selectedRow.offsetHeight) / 2;
     const center = list.clientHeight / 2;
     for (const row of rows) {
@@ -868,7 +892,7 @@
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("keyup", onKeyUp, true);
   window.addEventListener("keypress", onKeyPress, true);
-  window.addEventListener("blur", () => { consumed.clear(); entry.reset(); entryPanelUntil = 0; resetPageState(); });
+  window.addEventListener("blur", () => { consumed.clear(); entry.reset(); entryRoute = ""; entryPanelUntil = 0; resetPageState(); });
   window.addEventListener("focus", refresh);
   window.addEventListener("pageshow", () => { resetPageState(false); refresh(); });
   window.addEventListener("popstate", () => resetPageState());
@@ -877,10 +901,17 @@
     else resetPageState();
   });
   document.addEventListener("fullscreenchange", () => { if (states.active) render(); });
+  window.addEventListener("resize", () => { if (states.active && !pageMode) render(); });
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (!message) return;
     // The background pings a tab before reinjecting: an answer proves this controller is live.
     if (message.type === "remote:browser-ping") { if (!disposed) respond({ ok: true }); return; }
+    if (message.type === "remote:page-controls" && !disposed && top) {
+      const bridge = host();
+      const groups = bridge?.entryHasPanel?.() ? bridge.panelGroups?.() : [];
+      respond({ site, actions: (groups || []).filter(g => !g.secondary).flatMap(g => g.actions.map(a => a.action)) });
+      return;
+    }
     if (message.type === "remote:browser-state-changed") applyState(message.state);
   });
   chrome.storage.onChanged.addListener((changes, area) => {

@@ -9,7 +9,7 @@
     back: "逐层返回", home: "首页", search: "搜索", guide: "左侧导航", toggleGuide: "展开 / 收起左侧导航",
     sidebar: "右侧列表", player: "播放器",
     togglePlayback: "播放 / 暂停", fullscreen: "视频全屏", restorePlayback: "恢复正常播放", historyBack: "直接返回上一页",
-    browser: "浏览器模式（双击，YouTube 内三击）",
+    browser: "浏览器模式（普通页面双击，视频网站三击）",
     focusMode: "焦点模式（可选快捷键，浏览器模式内）", focusInput: "定位输入框（可选快捷键，浏览器模式内）",
     browserClose: "关闭标签页（可选快捷键，浏览器模式内）"
   };
@@ -59,6 +59,46 @@
       search: "搜索", home: "返回首页", historyBack: "返回上一页", scrollTop: "回到顶部" } }
   ];
   const VIDEO_SEQUENCE_ACTIONS = Object.assign({}, ...VIDEO_SEQUENCE_GROUPS.map(group => group.actions));
+  // Both the playback menu and the browser HUD live in isolated shadow roots.
+  const PANEL_FRAME = `
+    :host{position:fixed;right:clamp(12px,2vw,32px);top:50%;transform:translateY(-50%);z-index:2147483647;
+      pointer-events:none;color-scheme:light;font:500 20px/1.4 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+      color:#15233b;--blue:#075dcc;--muted:#455873;-webkit-font-smoothing:antialiased}
+    :host([hidden]),[hidden]{display:none!important}
+    *{box-sizing:border-box}
+    .panel{display:flex;flex-direction:column;width:min(clamp(360px,31vw,400px),calc(100vw - 24px));
+      max-height:calc(100vh - 32px);overflow:hidden;padding:20px 14px 16px;
+      background:linear-gradient(140deg,#ffffff88,transparent 65%),rgba(243,248,255,.91);
+      backdrop-filter:blur(28px) saturate(140%);border:1px solid #ffffffdf;border-radius:26px;
+      box-shadow:0 18px 58px #0d213f33,0 3px 12px #12284612,inset 0 1px 0 white}
+    header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;padding:0 10px;flex:none}
+    h2{font-size:24px;line-height:32px;letter-spacing:.02em;margin:0;font-weight:700}
+    @supports not (backdrop-filter:blur(1px)){.panel{background:#f6f9fe}}
+    @media(prefers-reduced-transparency:reduce),(prefers-contrast:more){.panel{background:#f6f9fe;backdrop-filter:none}}
+    @media(prefers-contrast:more){:host{--blue:#003d99;--muted:#172438}.panel{border-color:#455873}}
+    @media(max-width:440px),(max-height:580px){
+      :host{font-size:18px}.panel{padding:12px 10px;max-height:calc(100vh - 20px);border-radius:20px}
+      h2{font-size:21px;line-height:28px}
+    }
+  `;
+  const PIN_LIMIT = 4;
+  const pinKey = site => `remote:pins:${site}`;
+  // The site controls the global entry gesture even on routes without a player.
+  function videoSite(url) {
+    const match = /^https:\/\/(?:www\.(youtube|douyin|bilibili)\.com|(?:www\.|v\.)?(youku)\.com)\//.exec(url);
+    return match ? match[1] || match[2] : "";
+  }
+  function commandCatalog(site) {
+    if (site === "youtube") return SEQUENCE_ACTIONS;
+    if (site === "douyin") return DOUYIN_SEQUENCE_ACTIONS;
+    if (site === "bilibili" || site === "youku") return VIDEO_SEQUENCE_ACTIONS;
+    return {};
+  }
+  function normalizePins(site, value) {
+    const catalog = commandCatalog(site);
+    if (!Array.isArray(value)) return [];
+    return [...new Set(value.filter(id => typeof id === "string" && Object.hasOwn(catalog, id)))].slice(0, PIN_LIMIT);
+  }
   const legacySequences = {
     closeTab: ["ArrowDown", "ArrowRight"], reload: ["ArrowLeft", "ArrowRight"],
     home: ["ArrowUp", "ArrowUp"], search: ["ArrowUp", "ArrowRight"],
@@ -187,8 +227,8 @@
       if (!value) continue;
       if (used.has(value)) {
         // The browser entry deliberately shares the confirm key: a double tap enters the mode on
-        // ordinary pages, and a third tap is needed on YouTube, where the confirm key already
-        // opens the command panel.
+        // ordinary pages, and a third tap is needed on supported video sites, where the confirm
+        // key also drives selection and playback panels.
         const other = used.get(value);
         if (!(action === "browser" && other === "confirm")) return `「${ACTIONS[action]}」与「${ACTIONS[other]}」使用了同一个按键`;
         continue;
@@ -622,6 +662,7 @@
     return JSON.stringify(systemMapConfig(value), null, 2);
   }
   return { ACTIONS, DOUBLE_ACTIONS, SHORTS_DOUBLE_ACTIONS, DOUBLE_LABELS, SEQUENCE_ACTIONS, SEQUENCE_GROUPS,
+    PANEL_FRAME, PIN_LIMIT, pinKey, videoSite, commandCatalog, normalizePins,
     DOUYIN_SEQUENCE_ACTIONS, DOUYIN_SEQUENCE_GROUPS, VIDEO_SEQUENCE_ACTIONS, VIDEO_SEQUENCE_GROUPS, BROWSER_GROUPS, FAVORITES_KEY,
     SYSTEM_MAP_KEY, SYSTEM_LIMITS, SYSTEM_KEYS, SYSTEM_MODIFIERS, SYSTEM_LABELS, SYSTEM_PRESETS,
     safeWebUrl, safeIconUrl, faviconUrl, iconLetter, buildIcon, normalizeFavorites, cloneDefaults, chord, label, validate, normalize,

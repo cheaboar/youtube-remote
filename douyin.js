@@ -25,8 +25,17 @@
     return location.pathname.startsWith("/jingxuan") || !!document.querySelector(".jingxuanFeedList");
   }
 
+  function modalId() {
+    try { return new URL(location.href).searchParams.get("modal_id") || ""; }
+    catch (_) { return ""; }
+  }
+
+  function isModalPlayer() {
+    return !!modalId();
+  }
+
   function isVideo() {
-    return /^\/(video|note)\//.test(location.pathname);
+    return /^\/(video|note)\//.test(location.pathname) || isModalPlayer();
   }
 
   function routeKey() {
@@ -127,7 +136,7 @@
   function railCards() {
     const root = railRoot();
     if (!root) return [];
-    const current = location.pathname.match(/^\/(?:video|note)\/(\d+)/)?.[1] || "";
+    const current = location.pathname.match(/^\/(?:video|note)\/(\d+)/)?.[1] || modalId();
     const result = new Map();
     for (const link of root.querySelectorAll('a[href*="/video/"]')) {
       const card = link.closest("li") || link;
@@ -231,7 +240,7 @@
       !!target.closest("input,textarea,select,[contenteditable]:not([contenteditable='false']),[role='textbox']");
   }
 
-  return { visible, isGrid, isVideo, routeKey, cards, railCards, navCards, navIdentity, firstVisible,
-    scrollParent, gridScroller, scrollForMore, pageScroller, video, player, overlay, searchInput, editing,
-    control, commentList, followButton };
+  return { visible, isGrid, isVideo, isModalPlayer, modalId, routeKey, cards, railCards, navCards, navIdentity,
+    firstVisible, scrollParent, gridScroller, scrollForMore, pageScroller, video, player, overlay,
+    searchInput, editing, control, commentList, followButton };
 });

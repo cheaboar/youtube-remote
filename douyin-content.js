@@ -5,8 +5,8 @@
   const { nextItem } = globalThis.YouTubeKeyboardNavigation;
   if (!R || !D || !nextItem) return;
 
-  const panel = globalThis.RemoteCommandPanel?.create({
-    id: "douyin-remote-panel", title: "播放页指令", ariaLabel: "抖音播放页指令面板", label: R.label
+  const panel = globalThis.RemoteCommandPanel.create({
+    id: "douyin-remote-panel", ariaLabel: "抖音播放页指令面板", site: "douyin"
   });
   const matcher = R.createMatcher();
   const highlight = "douyin-keyboard-selected";
@@ -378,6 +378,14 @@
 
   // Replace the site's own ↑↓ handling so a second tap can be claimed for the rail.
   function pageScroll(direction) {
+    if (D.isModalPlayer()) {
+      void send({ type: "remote:douyin-switch-page", direction }).then(result => {
+        if (result?.status === "beginning") return notice("已经是第一条视频");
+        if (result?.status === "end") return notice("已经是最后一条视频");
+        if (result?.status !== "switched") return notice("播放器尚未就绪，请稍后重试");
+      });
+      return;
+    }
     const scroller = D.pageScroller() || document.scrollingElement;
     if (!scroller) return;
     const step = Math.max(220, Math.min(720, (scroller.clientHeight || innerHeight) * 0.85));
@@ -489,27 +497,16 @@
       .filter(group => group.actions.length);
   }
   function openPanel() {
-    if (!panel || panelOpen || region !== "player" || railSelected || navSelected) return;
+    if (panelOpen || region !== "player" || railSelected || navSelected) return;
     if (D.overlay()) return notice("请先关闭网页弹窗");
     cancelConfirm();
     cancelDownTap();
     matcher.reset();
-    const confirmLabel = settings.bindings.confirm && settings.bindings.confirm !== "Enter"
-      ? `${R.label(settings.bindings.confirm)} / Enter` : "Enter";
-    const backLabel = settings.bindings.back && settings.bindings.back !== "Escape"
-      ? `${R.label(settings.bindings.back)} / Esc` : "Esc";
-    const downHint = settings.bindings.down ? `双击 ${R.label(settings.bindings.down)} 右侧视频` : "";
-    const startHint = `${R.label(settings.bindings.left || "ArrowLeft")} / ${R.label(settings.bindings.right || "ArrowRight")} 输入组合`;
     const groups = panelGroups().map(group => ({
       ...group,
       actions: group.actions.map(item => ({ ...item, keys: sequenceKeys(item.action) }))
     }));
-    const opened = panel.open(groups, {
-      selected: "togglePlayback",
-      subtitle: `↑↓ 选择 · ${confirmLabel} 执行 · ${backLabel} 关闭`,
-      footer: [downHint, "三击确认键进入浏览器模式"].filter(Boolean).join(" · "),
-      startHint
-    });
+    const opened = panel.open(groups, settings);
     if (!opened) return notice("当前页面没有可用指令");
     panelOpen = true;
     render();
@@ -517,7 +514,7 @@
   function closePanel() {
     if (!panelOpen) return;
     panelOpen = false;
-    panel?.close();
+    panel.close();
     matcher.reset();
     render();
   }
@@ -546,44 +543,14 @@
       case "historyBack": return history.back();
     }
   }
-  function runPanel() {
-    const action = panel?.selected();
-    if (!action) return closePanel();
-    closePanel();
-    runPanelAction(action);
-  }
-  function startsSequence(value) {
-    return value === "ArrowLeft" || value === "ArrowRight" ||
-      value === settings.bindings.left || value === settings.bindings.right;
-  }
-  function typeSequence(value) {
-    const result = panel.type(value);
-    if (!result?.action) return;
-    closePanel();
-    runPanelAction(result.action);
-  }
   function panelKey(event) {
     logEvent(event, "panel");
-    const value = R.chord(event);
-    if (!value) return;
     consume(event);
     if (event.isComposing || composing || event.keyCode === 229) { closePanel(); return; }
-    if (event.key === "Escape" || value === settings.bindings.back) { closePanel(); return; }
-    if (event.key === "Backspace") { panel.undo(); return; }
-    if (event.repeat) return;
-    const confirming = value === "Enter" || value === settings.bindings.confirm;
-    // With a prefix active, every key extends the sequence and narrows the list; ↑↓ no longer
-    // move the selection. Confirm still executes the highlighted match.
-    if (panel.hasPrefix()) {
-      if (confirming) runPanel();
-      else typeSequence(value);
-      return;
-    }
-    const base = R.resolve(settings, value);
-    if (base === "up" || value === "ArrowUp") { panel.move(-1); return; }
-    if (base === "down" || value === "ArrowDown") { panel.move(1); return; }
-    if (startsSequence(value)) { typeSequence(value); return; }
-    if (confirming) runPanel();
+    const result = panel.handleKey(event);
+    if (!result) return;
+    closePanel();
+    if (result.action) runPanelAction(result.action);
   }
   function toggleMute() {
     if (region !== "player") return notice("当前页面没有播放器");
@@ -745,31 +712,7 @@
 
   function render() {
     if (!document.documentElement) return;
-    if (!ui) {
-      const host = document.createElement("div");
-      host.id = "douyin-remote-status";
-      const shadow = host.attachShadow({ mode: "open" });
-      const style = document.createElement("style");
-      style.textContent = `
-        :host{position:fixed;bottom:20px;right:20px;z-index:2147483647;pointer-events:none;color-scheme:light}
-        div{max-width:min(460px,calc(100vw - 40px));padding:11px 17px;border:1px solid rgba(255,255,255,.76);border-radius:18px;
-          background:linear-gradient(145deg,rgba(255,255,255,.28),rgba(255,255,255,.06)),rgba(246,247,249,.82);
-          -webkit-backdrop-filter:blur(24px) saturate(145%);backdrop-filter:blur(24px) saturate(145%);
-          color:#34363b;box-shadow:0 6px 24px rgba(32,36,44,.09),inset 0 1px 0 rgba(255,255,255,.94),inset 0 -1px 0 rgba(32,36,44,.035);
-          font:400 13px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
-        strong{font-weight:600}span{color:#575b63;margin-left:10px}
-        @supports not (backdrop-filter:blur(1px)){div{background:rgba(247,248,250,.97)}}
-        @media(prefers-reduced-transparency:reduce){div{background:#f6f7f9;-webkit-backdrop-filter:none;backdrop-filter:none}}
-        @media(prefers-contrast:more){div{background:#f6f7f9;border-color:#858991;color:#26282d}span{color:#42464d}}
-      `;
-      const box = document.createElement("div");
-      box.setAttribute("role", "status");
-      const title = document.createElement("strong");
-      const detail = document.createElement("span");
-      box.append(title, detail);
-      shadow.append(style, box);
-      ui = { host, title, detail };
-    }
+    if (!ui) ui = globalThis.RemoteCommandPanel.createStatus("douyin-remote-status");
     const parent = document.fullscreenElement || document.documentElement;
     if (ui.host.parentElement !== parent) parent.append(ui.host);
     const title = navSelected ? names.nav
@@ -782,7 +725,7 @@
       : railSelected
         ? "方向键选视频 · 确认播放 · Esc 返回播放器"
         : region === "player"
-          ? `←→ 快进 · 确认暂停 · 双击 ${confirmLabel} 指令 · 双击↓ 右侧视频 · Esc 返回`
+          ? `↑↓ ${D.isModalPlayer() ? "切换视频" : "翻页"} · ←→ 快进退 · 双击 ${confirmLabel} 指令`
           : D.isGrid() ? "方向键选片 · 确认播放 · ← 到最左侧进入导航" : "方向键浏览 · 确认打开");
     if (ui.title.textContent !== title) ui.title.textContent = title;
     if (ui.detail.textContent !== detail) ui.detail.textContent = detail;
@@ -824,10 +767,14 @@
   // single confirm is cancelled and page recovery pauses while the HUD owns input.
   globalThis.__youtubeRemoteHost = {
     entryAllowed() { return settings.enabled && !composing && !panelOpen; },
+    managingPins: panel.managing,
+    panelGroups,
+    entryHasPanel() { return region === "player" && !railSelected && !navSelected; },
     entryPressed() { cancelConfirm(); cancelDownTap(); closePanel(); matcher.reset(); },
     activate() { browserActive = true; cancelConfirm(); cancelDownTap(); closePanel(); matcher.reset(); render(); },
     deactivate() { browserActive = false; render(); }
-  };  void chrome.storage.local.get(["remoteSettings", "diagnosticsUntil"]).then((stored) => {
+  };
+  void chrome.storage.local.get(["remoteSettings", "diagnosticsUntil"]).then((stored) => {
     settings = R.normalize(stored.remoteSettings);
     diagnosticsUntil = Number(stored.diagnosticsUntil) || 0;
     render();

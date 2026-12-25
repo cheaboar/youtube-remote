@@ -247,6 +247,31 @@ test("arrows switch tabs inside the mode and wrap around the window", async () =
   await Promise.all([first.close(), second.close(), third.close()]);
 });
 
+test("the group strip and focused browser command stay visible across viewport changes", async () => {
+  const page = await sitePage();
+  await enterBrowser(page);
+  await openActions(page);
+  const root = page.locator("#youtube-remote-browser");
+  assert.deepEqual(await root.locator(".groups span").allTextContents(), ["常用", "网站", "标签", "页面"]);
+  for (const group of R.BROWSER_GROUPS) {
+    await selectGroup(page, group.id);
+    assert.equal(await root.locator(".groups [aria-current=true]").textContent(), group.title);
+  }
+  await selectAction(page, "restore");
+  for (const [width, height] of [[1920, 1080], [1280, 720], [380, 420]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(() => {
+      const root = document.querySelector("#youtube-remote-browser").shadowRoot;
+      const menu = root.querySelector(".panel").getBoundingClientRect();
+      const list = root.querySelector(".rows").getBoundingClientRect();
+      const focus = root.querySelector(".row.selected").getBoundingClientRect();
+      return menu.top >= 0 && menu.bottom <= innerHeight && menu.left >= 0 && menu.right <= innerWidth &&
+        focus.top >= list.top && focus.bottom <= list.bottom + 1;
+    });
+  }
+  await page.close();
+});
+
 test("the tabs list shows three rows, centers the selected tab and blurs the edges", async () => {
   const pages = [];
   for (let i = 0; i < 7; i++) pages.push(await sitePage(`/tab-${i}`));

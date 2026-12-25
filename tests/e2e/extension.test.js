@@ -302,6 +302,8 @@ test("settings recording, conflict detection, live remapping and redacted diagno
   await options.getByRole("button", { name: "恢复默认" }).click();
   await options.screenshot({ path: "test-results/options.png", fullPage: true });
   const popup = await context.newPage(); await popup.setViewportSize({ width: 348, height: 600 });
+  // A real popup inspects the active web tab and is never itself a browser tab.
+  await page.bringToFront();
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);
   await popup.waitForFunction(() => document.querySelector('#shortcuts').textContent.includes('确认键'));
   // The popup documents the remote's buttons, not the keyboard shortcuts behind them.

@@ -42,7 +42,7 @@
     },
     {
       "matches": ["https://www.youtube.com/*"],
-      "js": ["remote.js", "navigation.js", "youtube.js", "content.js"],
+      "js": ["remote.js", "navigation.js", "youtube.js", "command-panel.js", "content.js"],
       "css": ["content.css"],
       "run_at": "document_start"
     },

@@ -18,6 +18,36 @@ test("Return and keypad variants normalize to Enter, including missing or uniden
   assert.equal(R.chord({ key: "Return", code: "Return", altKey: true }), "Alt+Enter");
   assert.equal(R.chord({ key: "Process", code: "Enter", keyCode: 229 }), "");
 });
+test("command pins are bound to the video site, validated and capped without changing settings", () => {
+  assert.equal(R.videoSite("https://www.youku.com/ku/webhome"), "youku");
+  assert.equal(R.videoSite("https://v.youku.com/video?vid=123"), "youku");
+  assert.equal(R.videoSite("https://www.douyin.com/jingxuan?modal_id=321"), "douyin");
+  assert.equal(R.videoSite("https://www.bilibili.com/"), "bilibili");
+  assert.equal(R.videoSite("https://www.youtube.com.example.org/watch"), "");
+  assert.deepEqual(R.normalizePins("unknown", ["mute"]), []);
+  assert.deepEqual(R.normalizePins("youtube", null), []);
+  assert.deepEqual(R.normalizePins("youtube", [null, "mute", "mute", "like", "toString", "home", "reload", "captions", "search"]),
+    ["mute", "home", "reload", "captions"]);
+  assert.deepEqual(R.normalizePins("douyin", ["like", "mute", "captions"]), ["like", "mute"]);
+});
+
+test("pinning only promotes available commands and management retains hidden pins for removal", () => {
+  const { panelGroups } = require("../command-panel.js");
+  const groups = [
+    { id: "common", actions: [{ action: "search" }, { action: "home" }] },
+    { id: "more", actions: [{ action: "historyBack" }] },
+    { id: "player", secondary: true, actions: [{ action: "mute" }] }
+  ];
+  const pins = ["mute", "home", "search", "captions"];
+  const visible = panelGroups(groups, pins, false, R.SEQUENCE_ACTIONS);
+  assert.deepEqual(visible.map(group => group.id), ["pinned", "more", "player"]);
+  assert.deepEqual(visible.flatMap(group => group.actions.map(a => a.action)), ["home", "search", "historyBack", "mute"]);
+  const managing = panelGroups(groups, pins, true, R.SEQUENCE_ACTIONS);
+  assert.deepEqual(managing.at(-1).actions.map(a => a.action), ["mute", "captions"]);
+  assert.deepEqual(managing[0].actions.map(a => a.action), ["search", "home"]);
+  assert.equal(panelGroups(groups, [], false, R.SEQUENCE_ACTIONS), groups);
+});
+
 test("stored Return bindings and sequence steps migrate without resetting custom mappings", () => {
   const settings = R.cloneDefaults();
   settings.bindings.confirm = "Return";

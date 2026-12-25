@@ -302,6 +302,31 @@ test("the Bilibili player needs a triple confirm before browser mode", async () 
     document.querySelector("#youtube-remote-browser")?.hidden === true);
 });
 
+test("Bilibili and Youku list pages require a triple confirm for browser mode", async () => {
+  for (const [url, status] of [
+    ["https://www.bilibili.com/", "#bilibili-remote-status"],
+    ["https://www.youku.com/ku/webhome", "#youku-remote-status"]
+  ]) {
+    await page.goto(url);
+    await page.waitForFunction(selector => !!document.querySelector(selector), status);
+
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() =>
+      document.querySelector("#youtube-remote-browser")?.hidden ?? true), true);
+
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() =>
+      document.querySelector("#youtube-remote-browser")?.dataset.active === "true");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() =>
+      document.querySelector("#youtube-remote-browser")?.dataset.active === "false");
+  }
+});
+
 test("Youku carousels only select cards that are fully on screen", async () => {
   await page.goto("https://www.youku.com/ku/webhome");
   await page.waitForFunction(() => !!document.querySelector("#youku-remote-status"));

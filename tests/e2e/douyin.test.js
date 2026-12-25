@@ -76,6 +76,42 @@ ${nav}
 </script>
 </body></html>`;
 
+const modal = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+  body{margin:0;background:#000;color:#fff}
+  [data-e2e="modal-video-container"]{position:fixed;inset:0;z-index:20}
+  [data-e2e="slideList"]>div{height:100vh}
+  [data-e2e="feed-item"]{width:100vw;height:100vh;background:#111}
+  video{display:block;width:100vw;height:100vh;object-fit:contain}
+</style></head><body>
+<div data-e2e="modal-video-container"><div id="slidelist"><div data-e2e="slideList"><div>
+  ${[111, 222, 333].map((id, index) => `<div data-e2e="feed-item"><div data-e2e="feed-video"><video muted></video></div><span>${index + 1}</span></div>`).join("")}
+</div></div></div></div>
+<script>
+  const slides = [...document.querySelectorAll('[data-e2e="feed-item"]')];
+  const ids = [111, 222, 333];
+  const route = index => {
+    const url = new URL(location.href);
+    url.searchParams.set("modal_id", ids[index]);
+    history.replaceState(null, "", url);
+  };
+  const swiper = {
+    activeIndex: 0,
+    slides,
+    slideNext() {
+      this.activeIndex = Math.min(ids.length - 1, this.activeIndex + 1);
+      route(this.activeIndex);
+    },
+    slidePrev() {
+      this.activeIndex = Math.max(0, this.activeIndex - 1);
+      route(this.activeIndex);
+    }
+  };
+  Object.defineProperty(slides[0], "__reactFiber$modal", {
+    value: { memoizedState: { memoizedState: swiper, next: null }, return: null }
+  });
+</script>
+</body></html>`;
+
 before(async () => {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "youtube-douyin-e2e-"));
   context = await chromium.launchPersistentContext(profile, {
@@ -85,8 +121,11 @@ before(async () => {
     viewport: { width: 1100, height: 800 }
   });
   context.setDefaultTimeout(8000);
-  await context.route("https://www.douyin.com/jingxuan*", route =>
-    route.fulfill({ status: 200, contentType: "text/html", body: grid }));
+  await context.route("https://www.douyin.com/jingxuan*", route => {
+    const url = new URL(route.request().url());
+    return route.fulfill({ status: 200, contentType: "text/html",
+      body: url.searchParams.has("modal_id") ? modal : grid });
+  });
   await context.route("https://www.douyin.com/follow*", route =>
     route.fulfill({ status: 200, contentType: "text/html", body: grid }));
   await context.route("https://www.douyin.com/video/*", route =>
@@ -180,6 +219,61 @@ test("double down selects right-rail cards and Enter opens the chosen one", asyn
 
   await page.keyboard.press("Enter");
   await page.waitForURL("https://www.douyin.com/video/888", { timeout: 4000 });
+});
+
+test("modal playback pages up and down through the video slider", async () => {
+  await page.goto("https://www.douyin.com/jingxuan?modal_id=111");
+  await page.waitForFunction(() =>
+    document.querySelector("#douyin-remote-status")?.dataset.region === "player");
+  const modalId = () => page.evaluate(() =>
+    new URL(location.href).searchParams.get("modal_id"));
+
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(() => new URL(location.href).searchParams.get("modal_id") === "222");
+  assert.equal(await modalId(), "222");
+
+  await page.keyboard.press("ArrowDown");
+  await page.waitForFunction(() => new URL(location.href).searchParams.get("modal_id") === "333");
+  assert.equal(await modalId(), "333");
+
+  await page.keyboard.press("ArrowDown");
+  await page.waitForTimeout(600);
+  assert.equal(await modalId(), "333");
+
+  await page.keyboard.press("ArrowUp");
+  await page.waitForFunction(() => new URL(location.href).searchParams.get("modal_id") === "222");
+  assert.equal(await modalId(), "222");
+});
+
+test("Douyin list and modal pages require a triple Enter for browser mode", async () => {
+  for (const url of [
+    "https://www.douyin.com/jingxuan",
+    "https://www.douyin.com/jingxuan?modal_id=111"
+  ]) {
+    await page.goto(url);
+    await page.waitForFunction(() =>
+      !!document.querySelector("#douyin-remote-status"));
+
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    assert.equal(await page.evaluate(() =>
+      document.querySelector("#youtube-remote-browser")?.hidden ?? true), true);
+
+    // Start a fresh tap sequence so a panel opened by the double tap cannot complete the
+    // following triple tap early.
+    await page.reload();
+    await page.waitForFunction(() =>
+      !!document.querySelector("#douyin-remote-status"));
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() =>
+      document.querySelector("#youtube-remote-browser")?.dataset.active === "true");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() =>
+      document.querySelector("#youtube-remote-browser")?.dataset.active === "false");
+  }
 });
 
 const navLabel = () => page.evaluate(() =>

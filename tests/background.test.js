@@ -131,6 +131,24 @@ const youtube = (id = 1, windowId = 7) => ({ id: "extension", tab: { id, windowI
 const site = (id = 2, windowId = 7) => ({ id: "extension", tab: { id, windowId }, frameId: 0, url: "https://example.com/" });
 const extPage = () => ({ id: "extension", url: "chrome-extension://extension/options.html" });
 
+test("command pins serialize across tabs and derive the site from the top-frame sender", async () => {
+  const worker = createWorker({ permission: false });
+  const send = (action, pinned = true, sender = youtube()) =>
+    worker.send({ type: "remote:pin-command", action, pinned, site: "douyin" }, sender);
+  await Promise.all([send("mute"), send("search", true, youtube(2)), send("mute"), send("captions"), send("theater")]);
+  assert.deepEqual(worker.store.get("remote:pins:youtube"), ["mute", "search", "captions", "theater"]);
+  assert.equal((await send("reload")).error, "limit");
+  await send("search", false);
+  await send("search");
+  assert.deepEqual(worker.store.get("remote:pins:youtube"), ["mute", "captions", "theater", "search"]);
+  assert.equal((await send("like")).ok, false);
+  assert.equal((await send("mute", false, site())).ok, false);
+  assert.equal((await send("mute", false, { ...youtube(), frameId: 1 })).ok, false);
+  assert.equal((await send("mute", false, extPage())).ok, false);
+  assert.equal(worker.store.has("remote:pins:douyin"), false);
+  assert.equal(worker.store.has("remoteSettings"), false);
+});
+
 test("tab commands operate only on the sending YouTube top-frame tab", async () => {
   const worker = createWorker();
   const sender = { tab: { id: 17 }, frameId: 0, url: "https://www.youtube.com/watch?v=test" };

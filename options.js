@@ -461,7 +461,7 @@ async function renderGlobal() {
   catch (_) { granted = false; }
   $("site-grant").disabled = granted;
   $("site-revoke").disabled = !granted;
-  $("site-state").textContent = granted ? "已授权网站访问" : "仅在 YouTube / 抖音内可用";
+  $("site-state").textContent = granted ? "已授权网站访问" : "仅在四个适配的视频网站可用";
   $("browser-exit").hidden = !(await browserModeState())?.active;
 }
 $("site-grant").addEventListener("click", () => {
@@ -469,14 +469,14 @@ $("site-grant").addEventListener("click", () => {
   chrome.permissions.request({ origins: SITE_ORIGINS }).then(async (granted) => {
     if (granted) await chrome.runtime.sendMessage({ type: "remote:browser-permission-sync" }).catch(() => null);
     $("global-feedback").textContent = granted ? "已授权：普通网页中也可以双击入口键进入浏览器模式。" :
-      "未授权：浏览器模式仍可在 YouTube / 抖音内使用。";
+      "未授权时仍可在 YouTube、抖音、B站和优酷使用浏览器模式。";
     await renderGlobal();
   }).catch(() => { $("global-feedback").textContent = "授权没有完成，请重试。"; });
 });
 $("site-revoke").addEventListener("click", async () => {
   try { await chrome.permissions.remove({ origins: SITE_ORIGINS }); }
   catch (_) { /* Already removed. */ }
-  $("global-feedback").textContent = "已撤销：浏览器模式只在 YouTube / 抖音内可用。";
+  $("global-feedback").textContent = "已撤销授权。浏览器模式仍可在 YouTube、抖音、B站和优酷使用。";
   await renderGlobal();
 });
 $("browser-exit").addEventListener("click", async () => {
