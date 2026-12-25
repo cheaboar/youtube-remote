@@ -85,6 +85,8 @@ kbd {
 .key-combo kbd { font-size: 11px; min-width: 24px; padding: 0 6px; }
 .watch p, .note { font-size: 12px; line-height: 1.65; color: #575b63; }
 .note {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
   margin-top: 8px;
   padding: 10px 12px;
   border: 1px solid rgba(255, 255, 255, .85);
@@ -92,8 +94,12 @@ kbd {
   background: rgba(255, 255, 255, .35);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .75);
 }
-.enable { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-input[type="checkbox"] { accent-color: #626771; }
+.enable { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+input[type="checkbox"] { accent-color: #075dcc; }
+.shortcut { font-size: 13px; min-height: 30px; }
+.shortcut dt { flex: none; }
+.shortcut dd { min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+.shortcut kbd { height: auto; min-height: 23px; max-width: 100%; overflow-wrap: anywhere; color: #0754b3; font-size: 13px; }
 .help { font-size: 11px; color: #60646c; line-height: 1.6; margin: 8px 0; }
 
 button {

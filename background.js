@@ -10,11 +10,59 @@ const MODE_KEY = "remote:browser-mode";
 const SCRIPT_ID = "youtube-remote-browser-global";
 const SITE_ORIGINS = ["http://*/*", "https://*/*"];
 const YOUTUBE = /^https:\/\/www\.youtube\.com\//;
+const DOUYIN = /^https:\/\/www\.douyin\.com\//;
 const BROWSER_INPUTS = ["previousTab", "nextTab", "reload", "back", "forward", "closeTab", "openTitles",
   "selectionPrevious", "selectionNext", "activateSelected", "escape", "groupPrevious", "groupNext", "cancelConfirm"];
 // The action list opens on the same double tap as the title list, so every page command works with
 // the remote's arrow, confirm and back keys. Actions come first; tabs follow.
-const PAGE_ACTIONS = ["focus", "input", "reload", "close"];
+const PAGE_ACTIONS = ["focus", "input", "googleSearch", "reload", "close"];
+
+function switchDouyinPageInMainWorld(direction) {
+  try {
+    if (!new URL(location.href).searchParams.get("modal_id")) return { status: "unavailable" };
+    const visible = element => {
+      if (!element?.isConnected) return false;
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden" && style.display !== "none";
+    };
+    const items = [...document.querySelectorAll('[data-e2e="feed-item"]')].filter(visible);
+    const active = document.querySelector('[data-e2e="feed-active-video"]')?.closest('[data-e2e="feed-item"]');
+    const candidates = [active, items[0], document.querySelector('[data-e2e="slideList"]'),
+      document.querySelector("#slidelist"), document.querySelector('[data-e2e="modal-video-container"]')];
+    let swiper = null;
+    for (const element of candidates) {
+      if (!element) continue;
+      const key = Object.getOwnPropertyNames(element).find(name => name.startsWith("__reactFiber$"));
+      let fiber = key ? element[key] : null;
+      for (let depth = 0; fiber && depth < 16 && !swiper; depth += 1, fiber = fiber.return) {
+        let hook = fiber.memoizedState;
+        for (let index = 0; hook && index < 80; index += 1, hook = hook.next) {
+          const state = hook.memoizedState;
+          if (state && typeof state.slideNext === "function" && typeof state.slidePrev === "function" &&
+              (Array.isArray(state.slides) || Number.isFinite(state.activeIndex))) {
+            swiper = state;
+            break;
+          }
+        }
+      }
+      if (swiper) break;
+    }
+    if (!swiper) return { status: "unavailable" };
+    const index = Number(swiper.activeIndex);
+    const total = Array.isArray(swiper.slides) ? swiper.slides.length : 0;
+    if (direction === "up") {
+      if (Number.isFinite(index) && index <= 0) return { status: "beginning" };
+      swiper.slidePrev();
+    } else {
+      if (Number.isFinite(index) && total > 0 && index >= total - 1) return { status: "end" };
+      swiper.slideNext();
+    }
+    return { status: "switched" };
+  } catch (_) {
+    return { status: "unavailable" };
+  }
+}
 
 function normalizeMode(value) {
   const source = value && typeof value === "object" ? value : {};
@@ -75,10 +123,11 @@ const inactiveView = revision => ({ active: false, revision: Number.isFinite(rev
 // The extension stores refuse content scripts even over https.
 const STORE = /^https:\/\/(?:chromewebstore\.google\.com|chrome\.google\.com\/webstore|microsoftedge\.microsoft\.com\/addons)\//i;
 const controllableUrl = (url, granted) =>
-  YOUTUBE.test(url || "") || (granted && /^https?:/i.test(url || "") && !STORE.test(url));
-// Only tabs that can actually run the controller are listed and reachable: the YouTube tabs, plus
-// ordinary web pages once the optional access is granted. Browser pages, the Web Store, extension
-// pages and file URLs would swallow the switch and leave the remote with nothing to talk to.
+  !!R.videoSite(url) || (granted && /^https?:/i.test(url || "") && !STORE.test(url));
+// Only tabs that can actually run the controller are listed and reachable: the statically adapted
+// video sites, plus ordinary web pages once the optional access is granted. Browser pages, the Web
+// Store, extension pages and file URLs would swallow the switch and leave the remote with nothing
+// to talk to.
 async function controllableTabs(windowId) {
   const granted = await siteGranted();
   return (await windowTabs(windowId)).filter(tab => controllableUrl(tab.url, granted));
@@ -214,9 +263,9 @@ async function siteGranted() {
 }
 async function eligibleController(sender) {
   if (!controllerSender(sender)) return false;
-  // The YouTube controller ships statically; any other origin needs the optional grant so that
-  // a script left behind by a revoked permission cannot keep issuing commands.
-  return YOUTUBE.test(sender.url) || await siteGranted();
+  // The supported video-site controllers ship statically; any other origin needs the optional
+  // grant so that a script left behind by a revoked permission cannot keep issuing commands.
+  return !!R.videoSite(sender.url) || await siteGranted();
 }
 
 async function enterMode(sender) {
@@ -291,7 +340,7 @@ async function getFavorites() {
 async function menuItems(mode, tabs) {
   const group = R.BROWSER_GROUPS.find(g => g.id === mode.menuGroup) || R.BROWSER_GROUPS[0];
   const onRecovery = mode.hostTabId === mode.recoveryTabId && Number.isFinite(mode.recoveryTabId);
-  const pageOnly = new Set(["focus", "input", "scroll", "scrollTop", "scrollBottom", "reload", "close"]);
+  const pageOnly = new Set(["focus", "input", "googleSearch", "scroll", "scrollTop", "scrollBottom", "reload", "close"]);
   const decorate = item => onRecovery && pageOnly.has(item.id)
     ? { ...item, disabled: true, hint: "请先打开网页" } : { ...item };
   if (group.id === "tabs") return tabs.filter(t => !recoveryUrl(t.url)).map(t => ({ id: `tab:${t.id}`, title: t.title || t.url || "标签",
@@ -396,7 +445,17 @@ async function handleInput(message, sender) {
     } else if (input === "closeTab") {
       error = { code: "CONFIRM_REQUIRED", message: "请在页面菜单中确认关闭" };
     } else if (input === "openTitles") {
-      mode.phase = "titles"; mode.menuGroup = "common"; mode.selectedItemId = "previousRecent";
+      // The panel opens on the tab wheel with the current page already centered; windows without a
+      // controllable tab still get the common group so entry is never a dead end.
+      const items = await menuItems({ ...mode, menuGroup: "tabs" }, tabs);
+      const tabItems = items.filter(item => item.id.startsWith("tab:"));
+      mode.phase = "titles";
+      if (tabItems.length) {
+        mode.menuGroup = "tabs";
+        mode.selectedItemId = tabItems.find(item => item.id === `tab:${activeTab.id}`)?.id || tabItems[0].id;
+      } else {
+        mode.menuGroup = "common"; mode.selectedItemId = "previousRecent";
+      }
     } else if (input === "groupNext" || input === "groupPrevious") {
       if (mode.phase === "titles") {
         const groups = R.BROWSER_GROUPS;
@@ -416,8 +475,8 @@ async function handleInput(message, sender) {
       else if (item.disabled) error = { code: "OPERATION_FAILED" };
       else {
         const id = item.id;
-        if (recovery && ["focus", "input", "scroll", "scrollTop", "scrollBottom", "reload", "close", "favoriteCurrent"].includes(id)) error = { code: "NOT_AUTHORIZED" };
-        else if (["focus", "input", "scroll", "scrollTop", "scrollBottom"].includes(id)) {
+        if (recovery && ["focus", "input", "googleSearch", "scroll", "scrollTop", "scrollBottom", "reload", "close", "favoriteCurrent"].includes(id)) error = { code: "NOT_AUTHORIZED" };
+        else if (["focus", "input", "googleSearch", "scroll", "scrollTop", "scrollBottom"].includes(id)) {
           pageAction = { action: id, sessionId: mode.sessionId, requestId }; mode.phase = "direct"; disarm();
         } else if (id === "reload") { await chrome.tabs.reload(activeTab.id); mode.phase = "direct"; disarm(); }
         else if (id === "close") {
@@ -529,16 +588,52 @@ async function syncBrowserScripts({ inject = false } = {}) {
   if (granted && inject) await injectOpenTabs();
   return granted;
 }
+// A tab can be older than the extension: it may have loaded before the install or the optional
+// grant, or still run an instance whose extension context an update invalidated. Pinging costs one
+// message, and the answer proves a controller is alive and already has everything it needs.
+async function tabControllerAlive(tabId) {
+  try {
+    const reply = await chrome.tabs.sendMessage(tabId, { type: "remote:browser-ping" }, { frameId: 0 });
+    return reply?.ok === true;
+  } catch (_) { return false; }
+}
+async function injectController(tabId) {
+  try {
+    // The flag tells the bootstrap to replace a controller left behind by an older context
+    // instead of reconnecting to a runtime that no longer exists.
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true },
+      func: () => { globalThis.__youtubeRemoteForceInit = true; } });
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["remote.js", "browser.js"] });
+    return true;
+  } catch (_) { /* Restricted, discarded or closing tabs are expected to fail. */ return false; }
+}
+// Make a tab answer remote keys without asking the user to refresh it. Registering a content
+// script never touches documents that are already open, so this is the only repair path.
+async function ensureTabController(tabId) {
+  if (typeof tabId !== "number") return false;
+  let tab;
+  try { tab = await chrome.tabs.get(tabId); } catch (_) { return false; }
+  if (!tab?.url || !controllableUrl(tab.url, await siteGranted())) return false;
+  if (await tabControllerAlive(tabId)) return true;
+  return injectController(tabId);
+}
 async function injectOpenTabs() {
   let tabs = [];
   try { tabs = await chrome.tabs.query({}); }
   catch (_) { return; }
+  const granted = await siteGranted();
   for (const tab of tabs) {
-    if (typeof tab.id !== "number" || !/^https?:/i.test(tab.url || "") || YOUTUBE.test(tab.url)) continue;
-    // Registering a script never injects into documents that are already open.
-    try { await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["remote.js", "browser.js"] }); }
-    catch (_) { /* Restricted, discarded or closing tabs are expected to fail. */ }
+    if (typeof tab.id !== "number" || !controllableUrl(tab.url, granted)) continue;
+    if (await tabControllerAlive(tab.id)) continue;
+    await injectController(tab.id);
   }
+}
+// The active tab is where the user will press the entry keys, and after a worker restart no tab
+// event fires. Repair it as soon as the worker starts.
+async function ensureActiveTab() {
+  try {
+    for (const tab of await chrome.tabs.query({ active: true, lastFocusedWindow: true })) await ensureTabController(tab.id);
+  } catch (_) { /* No focused window. */ }
 }
 
 async function browserMessage(message, sender) {
@@ -583,14 +678,49 @@ async function browserMessage(message, sender) {
   }
 }
 
+// Store an idempotent add/remove, never a tab's potentially stale snapshot of the whole list.
+async function setCommandPin(site, action, pinned) {
+  const key = R.pinKey(site);
+  const pins = R.normalizePins(site, (await chrome.storage.local.get(key))[key]);
+  if (pins.includes(action) === pinned) return { ok: true, pins };
+  if (pinned && pins.length >= R.PIN_LIMIT) return { ok: false, error: "limit", pins };
+  const next = pinned ? [...pins, action] : pins.filter(id => id !== action);
+  await chrome.storage.local.set({ [key]: next });
+  return { ok: true, pins: next };
+}
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (!message || typeof message !== "object" || typeof message.type !== "string") return;
+  if (message.type === "remote:pin-command") {
+    const site = R.videoSite(sender.url);
+    if (!sender.tab || sender.frameId !== 0 || !site || typeof message.pinned !== "boolean" ||
+        typeof message.action !== "string" || !Object.hasOwn(R.commandCatalog(site), message.action)) {
+      respond({ ok: false });
+      return;
+    }
+    serialized(() => setCommandPin(site, message.action, message.pinned))
+      .then(respond, () => respond({ ok: false, error: "storage" }));
+    return true;
+  }
   if (message.type === "remote:recovery-ready") {
     recoveryReady(message, sender).then(respond, () => respond({ ok: false }));
     return true;
   }
   if (message.type.startsWith("remote:browser-")) {
     browserMessage(message, sender).then(respond, () => respond({ ok: false }));
+    return true;
+  }
+  if (message.type === "remote:douyin-switch-page") {
+    if (!sender.tab || sender.frameId !== 0 || !DOUYIN.test(sender.url || "") ||
+        !["up", "down"].includes(message.direction)) {
+      respond({ status: "unavailable" });
+      return;
+    }
+    chrome.scripting.executeScript({
+      target: { tabId: sender.tab.id }, world: "MAIN",
+      func: switchDouyinPageInMainWorld, args: [message.direction]
+    }).then(results => respond(results[0]?.result || { status: "unavailable" }),
+      () => respond({ status: "unavailable" }));
     return true;
   }
   if (!sender.tab || sender.frameId !== 0 || !YOUTUBE.test(sender.url || "")) return;
@@ -630,6 +760,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   void serialized(async () => {
     await rememberActive(windowId, tabId);
+    // A tab may predate the extension or still run a controller from an invalidated context.
+    // Repair it before the state push below so the user does not have to refresh the page.
+    await ensureTabController(tabId);
     const mode = await readMode();
     // A recovery page from an earlier session is inert: its controller is bound to a token that
     // no longer exists. Close it once the user moves to another tab so it cannot trap the remote.
@@ -730,6 +863,9 @@ chrome.permissions.onRemoved.addListener(() => {
 chrome.runtime.onInstalled.addListener(() => { void syncBrowserScripts(); });
 chrome.runtime.onStartup.addListener(() => { void syncBrowserScripts(); });
 void syncBrowserScripts();
+// A worker wake-up emits no activation event, so the tab the user is looking at is repaired
+// explicitly. Every other tab is repaired when the user switches to it.
+void ensureActiveTab();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   queue = queue.catch(() => {}).then(() => chrome.storage.session.remove(`remote:tab:${tabId}`));
