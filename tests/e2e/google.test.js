@@ -93,7 +93,8 @@ before(async () => {
 });
 beforeEach(async () => {
   await new Promise(resolve => setTimeout(resolve, 120));
-  await worker.evaluate(() => chrome.storage.session.remove("remote:browser-mode"));
+  // Clear the session behind the tab bookkeeping that the previous test's close still has queued.
+  await worker.evaluate(() => serialized(() => chrome.storage.session.remove("remote:browser-mode")));
   await worker.evaluate(settings => chrome.storage.local.set({ remoteSettings: settings }), R.cloneDefaults());
 });
 after(async () => { await context?.close(); });

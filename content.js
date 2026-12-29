@@ -80,10 +80,7 @@
   function clearSelection() { clearHighlight(); selected = null; }
   function render() {
     if (!document.documentElement) return;
-    if (!ui) ui = globalThis.RemoteCommandPanel.createStatus("youtube-remote-status");
-    const uiParent = document.fullscreenElement || document.documentElement;
-    if (ui.host.parentElement !== uiParent) uiParent.append(ui.host);
-    const title = names[region];
+    if (!ui) ui = R.createStatus("youtube-remote-status");
     const confirmHint = settings.bindings.confirm ? `双击 ${R.label(settings.bindings.confirm)} 调出复合面板` : "请在设置中绑定确认键";
     const doubleHint = (action, text) => {
       const value = settings.doubles[action];
@@ -98,13 +95,10 @@
       : region === "shortsComments" ? [doubleHint("shortsCloseComments", "关闭评论"), "↑↓ 翻看评论"].filter(Boolean).join(" · ")
       : region === "comments" ? "↑↓ 滚动评论 · ←→ 翻页 · 恢复键回到正常播放"
       : region === "guide" ? "↑↓选择导航 · 确认打开 · → 返回节目" : "方向键选片 · 确认播放");
-    if (ui.title.textContent !== title) ui.title.textContent = title;
-    if (ui.detail.textContent !== detail) ui.detail.textContent = detail;
     ui.host.dataset.region = region;
     ui.host.dataset.confirm = settings.bindings.confirm;
-    const hidden = !settings.enabled || !!document.fullscreenElement || !!sequenceMode || browserActive ||
-      (!settings.showStatus && !transient);
-    if (ui.host.hidden !== hidden) ui.host.hidden = hidden;
+    ui.paint(names[region], detail, !settings.enabled || !!document.fullscreenElement || !!sequenceMode || browserActive ||
+      (!settings.showStatus && !transient));
   }
   function cancelConfirmation() {
     if (confirmation) clearTimeout(confirmation.timer);
@@ -225,9 +219,9 @@
   }
   function select(item, { scroll = true, focus = true } = {}) {
     if (!item) return;
+    selectedIndex = Math.max(0, items().findIndex((candidate) => candidate.element === item.element));
     clearHighlight();
     selected = item;
-    selectedIndex = Math.max(0, items().findIndex((candidate) => candidate.element === item.element));
     item.element.classList.add(highlight);
     if (focus) ownFocus();
     if (scroll) item.element.scrollIntoView({ behavior: "instant", block: "nearest", inline: "nearest" });

@@ -222,33 +222,7 @@
 
   function render() {
     if (!document.documentElement) return;
-    if (!ui) {
-      const host = document.createElement("div");
-      host.id = "google-remote-status";
-      const shadow = host.attachShadow({ mode: "open" });
-      const style = document.createElement("style");
-      style.textContent = `
-        :host{position:fixed;bottom:20px;right:20px;z-index:2147483647;pointer-events:none;color-scheme:light}
-        div{max-width:min(460px,calc(100vw - 40px));padding:11px 17px;border:1px solid rgba(255,255,255,.76);border-radius:18px;
-          background:linear-gradient(145deg,rgba(255,255,255,.28),rgba(255,255,255,.06)),rgba(246,247,249,.82);
-          -webkit-backdrop-filter:blur(24px) saturate(145%);backdrop-filter:blur(24px) saturate(145%);
-          color:#34363b;box-shadow:0 6px 24px rgba(32,36,44,.09),inset 0 1px 0 rgba(255,255,255,.94),inset 0 -1px 0 rgba(32,36,44,.035);
-          font:400 13px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
-        strong{font-weight:600}span{color:#575b63;margin-left:10px}
-        @supports not (backdrop-filter:blur(1px)){div{background:rgba(247,248,250,.97)}}
-        @media(prefers-reduced-transparency:reduce){div{background:#f6f7f9;-webkit-backdrop-filter:none;backdrop-filter:none}}
-        @media(prefers-contrast:more){div{background:#f6f7f9;border-color:#858991;color:#26282d}span{color:#42464d}}
-      `;
-      const box = document.createElement("div");
-      box.setAttribute("role", "status");
-      const title = document.createElement("strong");
-      const detail = document.createElement("span");
-      box.append(title, detail);
-      shadow.append(style, box);
-      ui = { host, title, detail };
-    }
-    const parent = document.fullscreenElement || document.documentElement;
-    if (ui.host.parentElement !== parent) parent.append(ui.host);
+    if (!ui) ui = R.createStatus("google-remote-status");
     const list = items();
     const index = selected ? list.findIndex(item => item.id === selected.id) : -1;
     const title = index >= 0 ? `搜索结果 ${index + 1} / ${list.length}` : "谷歌搜索";
@@ -258,13 +232,10 @@
     const detail = transient || (index >= 0
       ? `↑↓ 选择 · ←→ 翻页 · ${confirmLabel} 打开 · Esc 取消筛选`
       : `双击 ${rightKey} 筛选搜索结果 · ↑↓ 滚动页面`);
-    if (ui.title.textContent !== title) ui.title.textContent = title;
-    if (ui.detail.textContent !== detail) ui.detail.textContent = detail;
     ui.host.dataset.results = String(list.length);
     ui.host.dataset.selected = index >= 0 ? String(index + 1) : "";
     ui.host.dataset.page = G.pageLink("previous") ? "middle" : "first";
-    const hidden = !settings.enabled || browserActive || (!settings.showStatus && !transient) || !!document.fullscreenElement;
-    if (ui.host.hidden !== hidden) ui.host.hidden = hidden;
+    ui.paint(title, detail, !settings.enabled || browserActive || (!settings.showStatus && !transient) || !!document.fullscreenElement);
   }
 
   window.addEventListener("keydown", onKeyDown, true);

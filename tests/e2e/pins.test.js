@@ -217,6 +217,9 @@ test("popup uses the current site's entry gesture and exposes only live panel co
 
 const screens = [{ width: 1920, height: 1080 }, { width: 1280, height: 720 }, { width: 380, height: 420 }];
 async function inspectLayout(panel) {
+  // Resize handlers run with the next frame, and a panel that is still springing has no final box.
+  await panel.evaluate(host => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+    .then(() => Promise.allSettled(host.shadowRoot.querySelector(".panel").getAnimations().map(motion => motion.finished))));
   const layout = await panel.evaluate(host => {
     const root = host.shadowRoot;
     const list = root.querySelector(".rows").getBoundingClientRect();

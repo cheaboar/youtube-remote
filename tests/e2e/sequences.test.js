@@ -313,14 +313,17 @@ test("menu arrows select grouped commands with a persistent blue glass highlight
   assert.equal(await page.locator('#youtube-remote-sequences').getAttribute('data-managing'), 'true');
   await press(page, 'Escape'); await mode(page);
   const glass = await page.locator('#youtube-remote-sequences .selection-glass').elementHandle();
-  await page.keyboard.down('ArrowDown'); await page.keyboard.down('ArrowDown'); await page.keyboard.up('ArrowDown');
+  const pace = () => glass.evaluate(element => getComputedStyle(element).transitionDuration);
+  // One press glides on the spring; a held key follows every repeat at a short, even pace.
+  await page.keyboard.down('ArrowDown'); assert.match(await pace(), /^0\.358s/);
+  await page.keyboard.down('ArrowDown'); assert.match(await pace(), /^0\.11s/);
+  await page.keyboard.up('ArrowDown');
   await menuSelected(page, 'captions'); await prefix(page, 17);
   assert.equal(await glass.evaluate(element => element === element.getRootNode().querySelector('.selection-glass')), true);
   assert.equal(await page.locator('#youtube-remote-sequences [aria-selected="true"]').getAttribute('data-action'), 'captions');
   await page.waitForTimeout(400);
   assert.equal(await page.locator('#youtube-remote-sequences .row.selected').evaluate(element => getComputedStyle(element).color), 'rgb(255, 255, 255)');
   assert.match(await glass.evaluate(element => getComputedStyle(element).backgroundImage), /rgb\(7, 93, 204\)/);
-  assert.equal(await glass.evaluate(element => getComputedStyle(element).transitionDuration.includes('0.16s')), true);
   assert.equal(await page.locator('video').evaluate(video => video.volume), 1);
   await page.screenshot({ path: 'test-results/sequences-menu.png' });
   await choose(page, 'search'); await press(page, 'Enter'); await noMode(page); await region(page, 'search');

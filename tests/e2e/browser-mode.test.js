@@ -79,13 +79,18 @@ before(async () => {
   }
 });
 beforeEach(async () => {
-  // Let the previous test's tab-close bookkeeping settle before resetting, otherwise a queued
-  // handler can write the old session back after the removal.
-  await new Promise(resolve => setTimeout(resolve, 120));
-  await worker.evaluate(() => chrome.storage.session.remove("remote:browser-mode"));
+  // A test that failed half way leaves its tabs behind; they must not count in the next one.
+  for (const page of context.pages()) if (/^https?:/.test(page.url())) await page.close();
+  await clearMode();
   await worker.evaluate(settings => chrome.storage.local.set({ remoteSettings: settings }), R.cloneDefaults());
 });
 after(async () => { await context?.close(); });
+// Closing a tab queues bookkeeping in the worker. Clearing the session through the same queue runs
+// after that bookkeeping, so a slow handler cannot write the old session back.
+async function clearMode() {
+  await new Promise(resolve => setTimeout(resolve, 120));
+  await worker.evaluate(() => serialized(() => chrome.storage.session.remove("remote:browser-mode")));
+}
 
 const press = (page, key) => page.keyboard.press(key);
 const hud = page => page.evaluate(() => {
@@ -178,13 +183,31 @@ async function chooseAction(page, action) {
   await selectAction(page, action);
   await press(page, "Enter");
 }
+// The list scrolls at once and then glides into place, so its geometry counts after the glide.
+const listSettled = page => page.waitForFunction(() => document.querySelector("#youtube-remote-browser").shadowRoot
+  .querySelector(".track").getAnimations().every(animation => animation.playState !== "running"));
+// Presses a key and reads the scripted motion in the task that paints its result.
+const motionAfter = (page, key, attribute) => page.evaluate(([key, attribute]) => new Promise(done => {
+  const host = document.querySelector("#youtube-remote-browser"), before = host.getAttribute(attribute);
+  const motions = selector => host.shadowRoot.querySelector(selector).getAnimations().filter(motion => !(motion instanceof CSSTransition))
+    .map(motion => ({ time: motion.effect.getTiming().duration, ...motion.effect.getKeyframes()[0] }));
+  const observer = new MutationObserver(() => {
+    if (host.getAttribute(attribute) === before) return;
+    observer.disconnect();
+    done({ panel: motions(".panel"), track: motions(".track"), thumb: motions(".thumb"), height: host.shadowRoot.querySelector(".panel").offsetHeight });
+  });
+  observer.observe(host, { attributes: true, attributeFilter: [attribute] });
+  for (const type of ["keydown", "keyup"]) document.body.dispatchEvent(new KeyboardEvent(type, { key, code: key, bubbles: true, cancelable: true }));
+}), [key, attribute]);
+const menuResting = page => page.waitForFunction(() =>
+  !document.querySelector("#youtube-remote-browser").shadowRoot.querySelector(".panel").getAnimations({ subtree: true }).length);
 
 test("triple tapping Enter on YouTube enters browser mode without touching the video selection", async () => {
   const page = await youtubePage("/");
   await page.waitForFunction(() => document.querySelector(".youtube-keyboard-selected")?.dataset.video === "v0");
   await enterBrowser(page);
   // The second tap opens the command panel; the third one closes it and takes over instead.
-  assert.equal(await page.locator("#youtube-remote-sequences").isVisible(), false);
+  await page.locator("#youtube-remote-sequences").waitFor({ state: "hidden" });
   assert.equal(await page.evaluate(() => document.querySelector("#youtube-remote-status").hidden), true);
   assert.equal((await hud(page)).phase, "direct");
   await press(page, "Escape");
@@ -232,6 +255,8 @@ test("arrows switch tabs inside the mode and wrap around the window", async () =
   assert.equal(await activeTabTitle(), "页面一");
 
   await third.bringToFront();
+  // A key pressed before this tab has joined the mode belongs to the page.
+  await waitHud(third, true);
   await press(third, "ArrowDown");
   // Browser-internal tabs are skipped, so the wrap lands on the first web tab.
   const ordered = await worker.evaluate(async () => (await chrome.tabs.query({}))
@@ -286,7 +311,7 @@ test("the tabs list shows three rows, centers the selected tab and blurs the edg
     const list = host?.shadowRoot?.querySelector(".rows");
     if (!list) return null;
     const box = list.getBoundingClientRect();
-    const rows = [...list.children];
+    const rows = [...list.querySelectorAll(".row")];
     const selected = rows.find(row => row.classList.contains("selected"));
     const selectedBox = selected?.getBoundingClientRect();
     return {
@@ -309,6 +334,7 @@ test("the tabs list shows three rows, centers the selected tab and blurs the edg
     const list = document.querySelector("#youtube-remote-browser")?.shadowRoot?.querySelector(".rows");
     return list && list.scrollTop > 0;
   });
+  await listSettled(page);
   view = await tabsWindow();
   assert.ok(Math.abs(view.selectedCenter - view.center) <= 2, `${view.selectedCenter} vs ${view.center}`);
   assert.ok(view.blurred > 0);
@@ -318,6 +344,7 @@ test("the tabs list shows three rows, centers the selected tab and blurs the edg
     const list = document.querySelector("#youtube-remote-browser")?.shadowRoot?.querySelector(".rows");
     return list && list.scrollTop > top;
   }, firstScroll);
+  await listSettled(page);
   view = await tabsWindow();
   assert.ok(Math.abs(view.selectedCenter - view.center) <= 2, `${view.selectedCenter} vs ${view.center}`);
   await page.screenshot({ path: "test-results/browser-tabs.png" });
@@ -340,8 +367,71 @@ test("switching skips tabs that cannot run the controller", async () => {
   await Promise.all([page.close(), options.close()]);
 });
 
+test("turning a group slides its content in from that side and never resizes the panel", async () => {
+  const page = await sitePage("/");
+  await enterBrowser(page);
+  await menuResting(page);
+  // The menu is taller than the direct view, so the resized panel springs up from 94%.
+  const opened = await motionAfter(page, "Enter", "data-phase");
+  assert.deepEqual(opened.panel.map(({ time, scale }) => [time, Number(scale)]), [[R.ENTER.duration, .94]]);
+  const heights = new Set([opened.height]);
+  for (const [key, side] of [["ArrowRight", 34], ["ArrowRight", 34], ["ArrowRight", 34], ["ArrowLeft", -34]]) {
+    await menuResting(page);
+    const turned = await motionAfter(page, key, "data-group");
+    assert.ok(turned.track.some(({ transform }) => transform === `translateX(${side}px)`), JSON.stringify(turned));
+    assert.equal(turned.thumb.length, 1);
+    assert.deepEqual(turned.panel, []);
+    heights.add(turned.height);
+  }
+  assert.equal(heights.size, 1, [...heights].join());
+  // The first command has nothing above it: one bounce for the press, none for the held key.
+  assert.equal((await hud(page)).group, "common");
+  await menuResting(page);
+  assert.deepEqual(await page.evaluate(() => {
+    const fill = document.querySelector("#youtube-remote-browser").shadowRoot.querySelector(".selection-glass");
+    return [false, true, true].map(repeat => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", code: "ArrowUp", repeat, bubbles: true, cancelable: true }));
+      return fill.getAnimations().filter(motion => motion.effect.getTiming().duration === 240).length;
+    });
+  }), [1, 1, 1]);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await menuResting(page);
+  const still = await motionAfter(page, "ArrowRight", "data-group");
+  assert.deepEqual([still.panel, still.track, still.thumb], [[], [], []]);
+  await page.close();
+});
+
+test("a tab reached inside the mode shows the menu without repeating the entrance", async () => {
+  const first = await sitePage("/");
+  const second = await sitePage("/one");
+  for (const page of [first, second]) await page.evaluate(() => {
+    const seen = window.entrance = { frames: 0, moving: 0 };
+    requestAnimationFrame(function look() {
+      const host = document.querySelector("#youtube-remote-browser");
+      if (host && !host.hidden) {
+        seen.frames++;
+        if (host.shadowRoot.querySelector(".panel").getAnimations().length) seen.moving++;
+      }
+      requestAnimationFrame(look);
+    });
+  });
+  const entrance = async page => {
+    await page.waitForFunction(() => window.entrance.frames > 8);
+    return page.evaluate(() => window.entrance.moving > 0);
+  };
+  await first.bringToFront();
+  await enterBrowser(first);
+  assert.equal(await entrance(first), true);
+  await press(first, "ArrowDown");
+  await waitHud(second, true);
+  assert.equal(await entrance(second), false);
+  await Promise.all([first.close(), second.close()]);
+});
+
 test("the mode can be entered again after it was exited", async () => {
   const page = await youtubePage("/");
+  // The arrow at the end has to start from the first card, which is picked once the background has answered.
+  await page.waitForFunction(() => document.querySelector(".youtube-keyboard-selected")?.dataset.video === "v0");
   await enterBrowser(page);
   await press(page, "Escape");
   await waitHud(page, false);
@@ -492,7 +582,7 @@ test("a human-paced third tap enters even though the panel is already open", asy
   await page.waitForTimeout(600);
   await press(page, "Enter");
   await waitHud(page, true);
-  assert.equal(await page.locator("#youtube-remote-sequences").isVisible(), false);
+  await page.locator("#youtube-remote-sequences").waitFor({ state: "hidden" });
   await press(page, "Escape");
   await waitHud(page, false);
   await page.close();
@@ -841,6 +931,8 @@ test("the sites menu shows a page icon, and falls back to a letter when it canno
   assert.deepEqual(badges.slice(1).map(entry => entry.src),
     ["https://remote-fixture.test/alpha.png", "https://remote-fixture.test/beta.png"]);
   await page.close();
+  // The window is still in browser mode here, and a new tab would join it on its own.
+  await clearMode();
   // A saved icon that fails to load is dropped, leaving the letter rather than a broken image.
   await context.route("https://remote-fixture.test/broken.png", route => route.fulfill({ status: 404, contentType: "text/plain", body: "" }));
   await worker.evaluate(() => chrome.storage.local.set({ remoteFavorites: [

@@ -45,6 +45,13 @@
   const PAGE_ACTIONS = { focus: "网页焦点模式", input: "定位输入框", googleSearch: "谷歌搜索", reload: "刷新当前页面", close: "关闭当前标签页" };
   let hud = null;
   let hudParts = null;
+  // What the menu needs to pick the right motion: whether this tab started the mode, which way a
+  // group was turned, whether the key is held, and what is on screen at the moment.
+  let entering = false;
+  let turn = 1;
+  let held = false;
+  let shownView = "";
+  let shownGroup = "";
   // Page interaction is local to this tab's top frame: focus traversal, text entry and the
   // two-step close never need to leave the page.
   let pageMode = null; // null | { kind: "focus", index, total } | { kind: "input", element } | { kind: "search" }
@@ -382,8 +389,11 @@
   function enter() {
     entry.reset();
     entryPanelUntil = 0;
+    // Only the tab that starts the mode plays the entrance; tabs reached inside it just show the menu.
+    entering = true;
     send({ type: "remote:browser-enter", requestId: nextRequestId() }).then((result) => {
       if (result?.state) applyState(result.state);
+      entering = false;
     });
   }
 
@@ -624,9 +634,22 @@
     consume(event);
     if (!input) return;
     if (event.repeat && input !== "selectionPrevious" && input !== "selectionNext") return;
+    if (!direct) respondToKey(logical, event.repeat);
     if (input === "openTitles") entrySuppressedUntil = Date.now() + settings.doubleInterval;
     if (states.closeArmed && input !== "activateSelected") sendInput("cancelConfirm").then(() => sendInput(input));
     else sendInput(input);
+  }
+  // The background owns the selection. This only gives the key its immediate visual answer.
+  function respondToKey(logical, repeat) {
+    held = repeat;
+    if (logical === "left") turn = -1;
+    else if (logical === "right") turn = 1;
+    else if (logical === "confirm") hudParts?.list.press();
+    else if (logical === "up" || logical === "down") {
+      const step = logical === "up" ? -1 : 1;
+      const index = states.menuItems.findIndex(item => item.id === states.selectedItemId);
+      if (!states.menuItems[index + step]) hudParts?.list.bounce(step, repeat);
+    }
   }
   function onKeyUp(event) {
     if (disposed || !runtimeAlive() || !consumed.delete(event.code || event.key)) return;
@@ -644,41 +667,42 @@
     send({ type: "remote:browser-state" }).then((result) => { if (result?.state) applyState(result.state); });
   }
 
-  const STYLE = R.PANEL_FRAME + `
-    .meta{margin:0;color:var(--blue);font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
-    .current{flex-shrink:0;margin:14px 0 0;padding:10px 12px;border:1px solid white;border-radius:14px;
-      background:#ffffff80;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .groups{flex:none;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:14px 4px 0;
-      border-bottom:1px solid #526c8a38;font-size:17px;font-weight:600;color:var(--muted)}
-    .groups span{text-align:center;padding:6px 0 8px;border-bottom:3px solid transparent;
-      transition:color .16s,border-color .16s}
-    .groups [aria-current=true]{color:var(--blue);border-color:var(--blue)}
-    .search{flex-shrink:0;display:flex;margin:12px 0 0}
-    .search input{flex:1;min-width:0;height:46px;padding:0 14px;border:1px solid #526c8a60;border-radius:13px;
-      background:#ffffffcd;color:inherit;font:inherit;font-size:18px;outline:none;pointer-events:auto}
-    .search input::placeholder{color:var(--muted)}
-    .search input:focus{border-color:var(--blue);box-shadow:0 0 0 3px #0059bd29}
-    .rows{position:relative;min-height:0;max-height:336px;overflow:auto;overscroll-behavior:contain;
-      margin-top:10px;scrollbar-width:none;overflow-anchor:none}
-    .rows::-webkit-scrollbar{display:none}
-    .rows.tabs{overflow:hidden}
-    .rows.tabs.overflowing{mask-image:linear-gradient(to bottom,transparent,#000 12px,#000 calc(100% - 12px),transparent)}
-    .row{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:56px;
-      padding:6px 12px;border-radius:14px;transition:filter .16s ease}
-    .row>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .row .ordinal{flex-shrink:0;color:var(--muted);font-size:16px;font-variant-numeric:tabular-nums}
-    .row.selected{color:white;background:linear-gradient(110deg,#0868df,var(--blue));font-weight:600}
-    @keyframes focus-in{from{box-shadow:inset 0 0 0 3px #ffffff73}to{box-shadow:inset 0 0 0 0 transparent}}
-    @media(prefers-reduced-motion:no-preference){.row.selected{animation:focus-in .16s ease-out}}
-    .row.selected .ordinal{color:inherit}
-    .footer{flex:none;margin:12px 6px 0;padding:12px 2px 0;border-top:1px solid #526c8a38;color:var(--muted);
-      font-size:16px;line-height:1.6;white-space:pre-line;overflow-wrap:anywhere}
-    .error{color:#a12a18}
-    @media(prefers-reduced-motion:reduce){.row,.groups span{transition:none}}
-    @media(prefers-contrast:more){.row.selected{background:var(--blue)}.groups,.footer{border-color:var(--muted)}}
-    @media(forced-colors:active){.row.selected{outline:3px solid Highlight;outline-offset:-3px}}
-    @media(max-width:440px),(max-height:580px){.row{min-height:44px}.groups{margin-top:6px}
-      .rows{max-height:264px;margin-top:6px}.footer{margin-top:8px;padding-top:8px;font-size:15px}}
+  const STYLE = R.PANEL_STYLE + `
+    .current{flex:none;margin:14px 4px 0;padding:10px 16px;border-radius:18px;background:var(--chip);
+      overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .groups{position:relative;flex:none;display:grid;grid-template-columns:repeat(4,1fr);margin:14px 4px 0;padding:4px;
+      border-radius:99px;background:var(--chip);font-size:18px;line-height:40px;font-weight:600}
+    .groups span{position:relative;text-align:center;transition:color .2s}
+    .groups [aria-current=true]{color:#0b1424}
+    .thumb{position:absolute;top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/4);border-radius:99px;background:rgba(255,255,255,.94);
+      box-shadow:0 3px 10px rgba(0,0,0,.18),inset 0 1px 0 #fff;transition:translate ${R.SLIDE.duration}ms ${R.SLIDE.easing}}
+    .search{flex:none;display:flex;margin:12px 4px 0}
+    .search input{flex:1;min-width:0;height:46px;padding:0 18px;border:0;border-radius:99px;box-shadow:inset 0 0 0 1px var(--line);
+      background:var(--chip);color:inherit;font:inherit;font-size:18px;outline:none;pointer-events:auto}
+    .search input::placeholder{color:var(--soft);opacity:1}
+    .search input:focus{box-shadow:0 0 0 3px #4c9bff}
+    .stage{display:flex;flex-direction:column;justify-content:center;flex:0 1 auto;height:calc(var(--row)*6 + 28px);min-height:0;margin-top:4px}
+    .stage .rows{flex:1 1 auto}
+    .stage .rows.tabs{flex:0 1 auto}
+    .stage .track{padding-top:8px}
+    .stage .tabs .track{padding-top:20px}
+    .label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .label:first-child{margin-left:8px}
+    .ordinal{flex:none;margin-left:auto;color:var(--soft);font-size:16px;font-variant-numeric:tabular-nums}
+    .row.selected .ordinal{color:#fff}
+    .fav-icon{margin:0 8px;box-shadow:0 0 0 8px var(--chip)}
+    .tabs .row{transition:color .16s,filter .2s}
+    .footer{white-space:pre-line}
+    .hints{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px}
+    .hints b{margin-right:5px;color:var(--ink);font-weight:700}
+    @media(forced-colors:active){.thumb{forced-color-adjust:none;background:Highlight}
+      .groups [aria-current=true]{forced-color-adjust:none;color:HighlightText}}
+    @media(max-width:440px),(max-height:580px){
+      .current{margin-top:8px;padding:8px 14px}.search{margin-top:8px}.stage{margin-top:2px}
+      .groups{margin-top:6px;padding:3px;font-size:16px;line-height:32px}
+      .thumb{top:3px;bottom:3px;left:3px;width:calc((100% - 6px)/4)}
+      .fav-icon{margin:0 6px;box-shadow:0 0 0 6px var(--chip)}
+    }
   `;
   function ensureHud() {
     if (!top) return null;
@@ -696,13 +720,17 @@
     const title = document.createElement("h2");
     title.textContent = "浏览器遥控";
     const meta = document.createElement("p");
-    meta.className = "meta";
+    meta.className = "meta counter";
     const header = document.createElement("header");
     header.append(title, meta);
     const groups = document.createElement("div");
     groups.className = "groups";
     groups.setAttribute("role", "group");
     groups.setAttribute("aria-label", "菜单分类");
+    const thumb = document.createElement("i");
+    thumb.className = "thumb";
+    thumb.setAttribute("aria-hidden", "true");
+    groups.append(thumb);
     for (const group of R.BROWSER_GROUPS) {
       const item = document.createElement("span");
       item.textContent = group.title;
@@ -736,23 +764,40 @@
     rows.className = "rows";
     rows.setAttribute("role", "listbox");
     rows.setAttribute("aria-label", "页面操作与标签页");
+    // The list area keeps one height for every group, so turning a group never moves the panel.
+    const stage = document.createElement("div");
+    stage.className = "stage";
+    stage.append(rows);
     const footer = document.createElement("p");
     footer.className = "footer";
-    panel.append(header, groups, current, search, rows, footer);
+    panel.append(header, groups, current, search, stage, footer);
     shadow.append(style, panel);
-    hudParts = { meta, groups, current, search, searchField, rows, footer };
+    const glass = R.createGlass(hud, shadow, panel, "36px 0");
+    hudParts = { meta, thumb, groups, current, search, searchField, stage, rows, footer, glass, list: R.createList(rows, glass) };
     return hud;
   }
   function render() {
     if (disposed || !top) return;
     if (!states.active) {
-      if (hud) { hud.hidden = true; hud.dataset.active = "false"; }
+      if (hud) { hudParts.glass.leave(); hud.dataset.active = "false"; }
       return;
     }
     ensureHud();
     const parent = document.fullscreenElement || document.documentElement;
     if (hud.parentElement !== parent) parent.append(hud);
-    hud.hidden = false;
+    const { glass } = hudParts;
+    const appearing = glass.reveal();
+    const view = pageMode ? pageMode.kind : states.phase;
+    const switched = appearing || view !== shownView;
+    paintHud(switched);
+    shownView = view;
+    shownGroup = states.menuGroup;
+    if (appearing) {
+      glass.enter(entering);
+      entering = false;
+    } else if (glass.fit() && switched) glass.pop();
+  }
+  function paintHud(switched) {
     hud.dataset.active = "true";
     hud.dataset.phase = states.phase;
     hud.dataset.page = pageMode ? pageMode.kind : "";
@@ -774,24 +819,20 @@
     const inMenu = !pageMode && states.phase === "titles";
     hudParts.groups.hidden = !inMenu;
     hudParts.current.hidden = inMenu;
-    if (inMenu) for (const item of hudParts.groups.children) {
-      item.setAttribute("aria-current", String(item.dataset.group === states.menuGroup));
-    }
+    hudParts.stage.hidden = !inMenu;
     hudParts.search.hidden = !searching;
     if (searching) {
       if (hudParts.searchField.value !== searchDraft) hudParts.searchField.value = searchDraft;
       if (document.activeElement !== hudParts.searchField) hudParts.searchField.focus({ preventScroll: true });
     }
     if (pageMode) {
-      hudParts.rows.hidden = true;
-      hudParts.rows.replaceChildren();
+      hudParts.list.draw([]);
       const focus = pageMode.kind === "focus";
       const pick = pageMode.kind === "inputPick";
       const scroll = pageMode.kind === "scroll";
       hudParts.meta.textContent = focus ? `焦点 ${pageMode.index + 1} / ${pageMode.total}` :
         pick ? `输入框 ${pageMode.index + 1} / ${pageMode.total}` :
           scroll ? "滚动网页" : searching ? "谷歌搜索" : "文字输入";
-      hudParts.meta.className = "meta";
       hudParts.current.textContent = scroll ? "方向键滚动当前网页"
         : searching ? (searchDraft ? `搜索：${searchDraft}` : "输入关键词后按确认搜索")
           : labelOf(focus ? document.activeElement : pageMode.element) || "页面元素";
@@ -803,11 +844,9 @@
       return;
     }
     hudParts.meta.textContent = `标签页 ${states.position} / ${states.total}`;
-    hudParts.meta.className = "meta";
     hudParts.current.textContent = active?.title || "当前页面无法显示标题";
     if (states.phase !== "titles") {
-      hudParts.rows.hidden = true;
-      hudParts.rows.replaceChildren();
+      hudParts.list.draw([]);
       const extras = [["focusMode", "焦点模式"], ["focusInput", "定位输入框"], ["browserClose", "关闭标签页"]]
         .filter(([action]) => settings.bindings[action])
         .map(([action, name]) => `${R.label(settings.bindings[action])} ${name}`);
@@ -816,74 +855,85 @@
       hudParts.footer.className = pageNotice ? "footer error" : "footer";
       return;
     }
-    hudParts.rows.hidden = false;
-    hudParts.rows.replaceChildren();
-    // Only the tabs group is a wheel; the other groups keep their natural list height.
+    const turned = !switched && states.menuGroup !== shownGroup;
+    paintGroups(turned);
+    // Only the tabs group is a wheel; the other groups start at the top of the list area.
     const tabsGroup = states.menuGroup === "tabs";
-    hudParts.rows.classList.toggle("tabs", tabsGroup);
-    if (!tabsGroup) {
-      hudParts.rows.classList.remove("overflowing");
-      hudParts.rows.style.height = "";
+    const { rows, list } = hudParts;
+    if (switched) list.reset();
+    const nodes = states.menuItems.map(menuRow);
+    list.draw(nodes);
+    rows.classList.toggle("tabs", tabsGroup);
+    if (tabsGroup) sizeTabsWindow(nodes);
+    else {
+      rows.classList.remove("overflowing");
+      rows.style.height = "";
     }
-    let selectedRow = null;
-    const rowFor = (selected, labelText, hint, data, icon, optional = false) => {
-      const row = document.createElement("div");
-      row.className = selected ? "row selected" : "row";
+    const position = states.menuItems.findIndex(item => item.id === states.selectedItemId);
+    hudParts.meta.textContent = `${position + 1} / ${states.menuItems.length}`;
+    list.select(nodes[position], { center: tabsGroup, held, still: switched || turned });
+    if (tabsGroup) blurTabs(nodes);
+    if (turned) list.slide(turn);
+    const notice = pageNotice || (states.closeArmed ? "再按确认关闭当前标签页 · 其他键取消" : "");
+    hudParts.footer.className = pageNotice ? "footer error" : notice ? "footer" : "footer hints";
+    if (notice) hudParts.footer.textContent = notice;
+    else hudParts.footer.replaceChildren(...[["←→", "分类"], ["↑↓", "选择"], ["确认", "执行"], ["返回", "直控"]].map(([key, text]) => {
+      const hint = document.createElement("span");
+      const name = document.createElement("b");
+      name.textContent = key;
+      hint.append(name, text);
+      return hint;
+    }));
+  }
+  function paintGroups(turned) {
+    const { groups, thumb } = hudParts;
+    for (const item of groups.children) {
+      if (item !== thumb) item.setAttribute("aria-current", String(item.dataset.group === states.menuGroup));
+    }
+    const index = Math.max(0, R.BROWSER_GROUPS.findIndex(group => group.id === states.menuGroup));
+    thumb.style.translate = `${index * 100}% 0`;
+    if (turned) hudParts.list.stretch([thumb], "1.16 .92", ".98 1.02");
+  }
+  function menuRow(item) {
+    const text = item.id === "close" && states.closeArmed ? "再按确认关闭" : item.title || "无标题";
+    const icon = typeof item.icon === "string" ? item.icon : "";
+    const optional = item.iconOptional === true;
+    return hudParts.list.part(String(item.id), JSON.stringify([text, item.hint, icon, optional]), row => {
+      row.classList.add("row");
       row.setAttribute("role", "option");
-      row.setAttribute("aria-selected", String(selected));
-      Object.assign(row.dataset, data);
+      row.dataset.itemId = String(item.id);
       const label = document.createElement("span");
-      label.textContent = labelText;
-      if (icon) {
-        const lead = document.createElement("span");
-        lead.style.cssText = "display:flex;align-items:center;gap:10px;min-width:0;overflow:hidden";
-        label.style.cssText = "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
-        lead.append(R.buildIcon(document, icon, labelText, { optional }), label);
-        row.append(lead);
-      } else row.append(label);
-      const ordinal = document.createElement("span");
-      ordinal.className = "ordinal";
-      ordinal.textContent = hint;
-      row.append(ordinal);
-      if (selected) selectedRow = row;
-      hudParts.rows.append(row);
-    };
-    const position = states.menuItems.findIndex(item => item.id === states.selectedItemId) + 1;
-    hudParts.meta.textContent = `${position} / ${states.menuItems.length}`;
-    for (const item of states.menuItems) {
-      const selected = item.id === states.selectedItemId;
-      rowFor(selected, item.id === "close" && states.closeArmed ? "再按确认关闭" : item.title || "无标题",
-        item.hint || "", { itemId: String(item.id) }, typeof item.icon === "string" ? item.icon : "", item.iconOptional === true);
-    }
-    hudParts.footer.textContent = states.closeArmed
-      ? "再按确认关闭当前标签页 · 其他键取消"
-      : "←→ 分类　↑↓ 选择　确认执行　返回直控";
-    if (pageNotice) hudParts.footer.textContent = pageNotice;
-    hudParts.footer.className = "footer";
-    if (tabsGroup) paintTabsWindow(selectedRow);
-    else if (selectedRow) {
-      const list = hudParts.rows;
-      const bottom = selectedRow.offsetTop + selectedRow.offsetHeight;
-      if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
-      else if (selectedRow.offsetTop < list.scrollTop) list.scrollTop = selectedRow.offsetTop;
-    }
+      label.className = "label";
+      label.textContent = text;
+      row.replaceChildren(label);
+      // Sites and tabs show their own icon, and a tab without one reserves no space for it.
+      if (icon) row.prepend(R.buildIcon(document, icon, text, { optional }));
+      else if (!optional) row.prepend(R.glyph(String(item.id).split(":")[0]));
+      if (!item.hint) return;
+      const hint = document.createElement("span");
+      hint.className = "ordinal";
+      hint.textContent = item.hint;
+      row.append(hint);
+    });
   }
   // Three tabs stay fully readable, the next ones peek in half and blur out towards the edges, and
-  // the selected tab is scrolled to the middle so ↑↓ always keeps its position on screen.
-  function paintTabsWindow(selectedRow) {
-    const list = hudParts.rows;
-    const rows = [...list.children];
-    list.classList.toggle("overflowing", rows.length > 3);
-    if (!rows.length) { list.style.height = ""; return; }
-    const rowHeight = rows[0].offsetHeight || 56;
-    const full = Math.min(3, rows.length);
+  // the list scrolls the selected tab to the middle so ↑↓ always keeps its position on screen.
+  function sizeTabsWindow(nodes) {
+    const { rows } = hudParts;
+    const overflowing = nodes.length > 3;
+    rows.classList.toggle("overflowing", overflowing);
+    if (!nodes.length) { rows.style.height = ""; return; }
+    const rowHeight = nodes[0].offsetHeight || 56;
     // Two half rows of context make it obvious that the list continues in either direction.
-    const peek = rows.length > 3 ? Math.round(rowHeight * 0.64) : 0;
-    list.style.height = `${full * rowHeight + peek}px`;
-    if (selectedRow) list.scrollTop = selectedRow.offsetTop - (list.clientHeight - selectedRow.offsetHeight) / 2;
-    const center = list.clientHeight / 2;
-    for (const row of rows) {
-      const distance = Math.abs(row.offsetTop + row.offsetHeight / 2 - list.scrollTop - center);
+    const spare = overflowing ? Math.round(rowHeight * 0.64) : 40;
+    rows.style.height = `${Math.min(3, nodes.length) * rowHeight + spare}px`;
+  }
+  function blurTabs(nodes) {
+    const { rows } = hudParts;
+    const rowHeight = nodes[0]?.offsetHeight || 56;
+    const center = rows.scrollTop + rows.clientHeight / 2;
+    for (const row of nodes) {
+      const distance = Math.abs(row.offsetTop + row.offsetHeight / 2 - center);
       const blur = Math.min(1.2, Math.max(0, (distance - rowHeight) / rowHeight) * 1.2);
       row.style.filter = blur > 0.05 ? `blur(${blur.toFixed(2)}px)` : "";
     }
@@ -900,8 +950,17 @@
     if (document.visibilityState === "visible") refresh();
     else resetPageState();
   });
-  document.addEventListener("fullscreenchange", () => { if (states.active) render(); });
-  window.addEventListener("resize", () => { if (states.active && !pageMode) render(); });
+  document.addEventListener("fullscreenchange", () => {
+    if (!states.active) return;
+    render();
+    hudParts?.glass.judge();
+  });
+  window.addEventListener("resize", () => {
+    if (!states.active) return;
+    if (pageMode) hudParts?.glass.fit();
+    else render();
+    hudParts?.glass.judge();
+  });
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (!message) return;
     // The background pings a tab before reinjecting: an answer proves this controller is live.

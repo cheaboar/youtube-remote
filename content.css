@@ -1,12 +1,35 @@
-.youtube-keyboard-selected,
-.douyin-keyboard-selected,
-.bilibili-keyboard-selected,
-.youku-keyboard-selected,
-.google-keyboard-selected {
-  outline: 4px solid #0868df !important;
-  outline-offset: 2px !important;
+/* The page must not be able to override the ring, and important declarations beat animations. The
+   motion therefore runs on registered properties that the ring is built from. */
+@property --remote-ring { syntax: "<length>"; inherits: false; initial-value: 2px; }
+@property --remote-glow { syntax: "<number>"; inherits: false; initial-value: 1; }
+
+:is(.youtube-keyboard-selected, .douyin-keyboard-selected, .bilibili-keyboard-selected, .youku-keyboard-selected, .google-keyboard-selected) {
+  outline: 4px solid rgb(43 130 246 / var(--remote-glow, 1)) !important;
+  outline-offset: var(--remote-ring, 2px) !important;
   border-radius: 14px !important;
-  box-shadow: 0 0 0 2px white, 0 4px 22px 5px rgba(0, 74, 182, 0.32) !important;
+  box-shadow: 0 0 0 2px rgb(255 255 255 / var(--remote-glow, 1)),
+    0 18px 48px 6px rgb(11 98 216 / calc(.5 * var(--remote-glow, 1))) !important;
   position: relative !important;
   z-index: 2 !important;
+  scroll-margin-block: 8px !important;
+}
+
+/* Scrolling to a card leaves room for the bar most sites keep at the top and for the hint below. The
+   entries of a side menu scroll in a box of their own, which can be shorter than that room. */
+:is(.youtube-keyboard-selected, .douyin-keyboard-selected, .bilibili-keyboard-selected, .youku-keyboard-selected, .google-keyboard-selected):not(ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer, [href*="from_nav"]) {
+  scroll-margin-block: min(132px, 18vh) min(88px, 12vh) !important;
+}
+
+/* Youku puts every card into a grid column of exactly the same size that cuts off what lies outside,
+   which is where the ring is. The column holds nothing else, so opening it moves nothing. */
+[class*="g-col"]:has(> .youku-keyboard-selected) { overflow: visible !important; }
+
+/* The ring closes in while the card gives a short bounce and returns to its own size. It is visible
+   from the first frame, so the selection is never lost while a key is held. */
+@keyframes remote-pick-ring { from { --remote-ring: 20px; --remote-glow: .4; } }
+@keyframes remote-pick-card { 35% { scale: 1.025; } }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.youtube-keyboard-selected, .douyin-keyboard-selected, .bilibili-keyboard-selected, .youku-keyboard-selected, .google-keyboard-selected) {
+    animation: remote-pick-ring .36s cubic-bezier(.25, 1.35, .45, 1), remote-pick-card .44s ease-out !important;
+  }
 }

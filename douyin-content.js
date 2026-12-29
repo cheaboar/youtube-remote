@@ -712,9 +712,7 @@
 
   function render() {
     if (!document.documentElement) return;
-    if (!ui) ui = globalThis.RemoteCommandPanel.createStatus("douyin-remote-status");
-    const parent = document.fullscreenElement || document.documentElement;
-    if (ui.host.parentElement !== parent) parent.append(ui.host);
+    if (!ui) ui = R.createStatus("douyin-remote-status");
     const title = navSelected ? names.nav
       : railSelected ? names.rail
         : region === "player" ? names.player : D.isGrid() ? names.list : "抖音";
@@ -727,15 +725,12 @@
         : region === "player"
           ? `↑↓ ${D.isModalPlayer() ? "切换视频" : "翻页"} · ←→ 快进退 · 双击 ${confirmLabel} 指令`
           : D.isGrid() ? "方向键选片 · 确认播放 · ← 到最左侧进入导航" : "方向键浏览 · 确认打开");
-    if (ui.title.textContent !== title) ui.title.textContent = title;
-    if (ui.detail.textContent !== detail) ui.detail.textContent = detail;
     ui.host.dataset.region = region;
     ui.host.dataset.rail = railSelected ? "1" : "0";
     ui.host.dataset.nav = navSelected ? "1" : "0";
     ui.host.dataset.panel = panelOpen ? "1" : "0";
-    const hidden = !settings.enabled || browserActive || panelOpen || (!!document.fullscreenElement && !transient) ||
-      (!settings.showStatus && !transient);
-    if (ui.host.hidden !== hidden) ui.host.hidden = hidden;
+    ui.paint(title, detail, !settings.enabled || browserActive || panelOpen || (!!document.fullscreenElement && !transient) ||
+      (!settings.showStatus && !transient));
   }
 
   window.addEventListener("keydown", onKeyDown, true);

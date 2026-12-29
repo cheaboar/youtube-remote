@@ -59,28 +59,6 @@
       search: "搜索", home: "返回首页", historyBack: "返回上一页", scrollTop: "回到顶部" } }
   ];
   const VIDEO_SEQUENCE_ACTIONS = Object.assign({}, ...VIDEO_SEQUENCE_GROUPS.map(group => group.actions));
-  // Both the playback menu and the browser HUD live in isolated shadow roots.
-  const PANEL_FRAME = `
-    :host{position:fixed;right:clamp(12px,2vw,32px);top:50%;transform:translateY(-50%);z-index:2147483647;
-      pointer-events:none;color-scheme:light;font:500 20px/1.4 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-      color:#15233b;--blue:#075dcc;--muted:#455873;-webkit-font-smoothing:antialiased}
-    :host([hidden]),[hidden]{display:none!important}
-    *{box-sizing:border-box}
-    .panel{display:flex;flex-direction:column;width:min(clamp(360px,31vw,400px),calc(100vw - 24px));
-      max-height:calc(100vh - 32px);overflow:hidden;padding:20px 14px 16px;
-      background:linear-gradient(140deg,#ffffff88,transparent 65%),rgba(243,248,255,.91);
-      backdrop-filter:blur(28px) saturate(140%);border:1px solid #ffffffdf;border-radius:26px;
-      box-shadow:0 18px 58px #0d213f33,0 3px 12px #12284612,inset 0 1px 0 white}
-    header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;padding:0 10px;flex:none}
-    h2{font-size:24px;line-height:32px;letter-spacing:.02em;margin:0;font-weight:700}
-    @supports not (backdrop-filter:blur(1px)){.panel{background:#f6f9fe}}
-    @media(prefers-reduced-transparency:reduce),(prefers-contrast:more){.panel{background:#f6f9fe;backdrop-filter:none}}
-    @media(prefers-contrast:more){:host{--blue:#003d99;--muted:#172438}.panel{border-color:#455873}}
-    @media(max-width:440px),(max-height:580px){
-      :host{font-size:18px}.panel{padding:12px 10px;max-height:calc(100vh - 20px);border-radius:20px}
-      h2{font-size:21px;line-height:28px}
-    }
-  `;
   const PIN_LIMIT = 4;
   const pinKey = site => `remote:pins:${site}`;
   // The site controls the global entry gesture even on routes without a player.
@@ -661,8 +639,504 @@
   function systemMapConfigJson(value) {
     return JSON.stringify(systemMapConfig(value), null, 2);
   }
+
+  // ---- Liquid Glass ----
+  // The command panel, the browser menu and the status pill share one material, one pair of springs
+  // and one list motion. They live in this file because sites that were already granted keep the
+  // script list they were registered with. The service worker and Node load it as well, so the DOM
+  // is only touched inside functions.
+  const SLIDE = spring(.27, .72), ENTER = spring(.36, .78);
+  const HELD = { duration: 110, easing: "cubic-bezier(.2,.7,.3,1)" };
+  const LEAVE = 180;
+  const SVG = "http://www.w3.org/2000/svg";
+  // Single-stroke illustrations inherit the row's foreground, including forced colors.
+  const GLYPHS = {
+    togglePlayback: "M3 5l9 7-9 7zM16 5v14m5-14v14",
+    mute: "M3 9h4l6-5v16l-6-5H3zM17 10l5 5m0-5-5 5",
+    seekBackward: "M9 4L4 9l5 5M4 9h10a6 6 0 010 12h-3",
+    seekForward: "M15 4l5 5-5 5m5-5H10a6 6 0 000 12h3",
+    captions: "M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2zM6 11h3m4 0h5M6 15h6m3 0h3",
+    fullscreen: "M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6",
+    pageFullscreen: "M3 4h18v16H3zM3 9h18M6 6.5h.5",
+    theater: "M2 5h20v14H2zM2 8h20M2 16h20",
+    pipComments: "M20 10V4H3v14h6m3-5h10v8H12z",
+    restorePlayback: "M3 10a9 9 0 119 11 9 9 0 01-8-5M3 4v6h6m1-2 6 4-6 4z",
+    playerSettings: "M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9M7 4v4h4V4zM13 10v4h4v-4zM8 16v4h4v-4z",
+    historyBack: "M10 5l-7 7 7 7M4 12h17",
+    search: "M18 10.5a7.5 7.5 0 11-15 0 7.5 7.5 0 0115 0zM16 16l5 5",
+    sidebar: "M3 4h18v16H3zM14 4v16m3-12h1m-1 4h1m-1 4h1",
+    home: "M3 10l9-7 9 7v10h-6v-7H9v7H3z",
+    guide: "M3 4h18v16H3zM10 4v16M6 8h1m-1 4h1m-1 4h1",
+    toggleGuide: "M3 5h18M3 12h9M3 19h18m-5-10 4 3-4 3",
+    reload: "M20 9a8.5 8.5 0 10.2 6M21 3v7h-7",
+    closeTab: "M3 4h18v16H3zM9 9l6 6m0-6-6 6",
+    scrollTop: "M4 4h16M5 14l7-6 7 6M12 9v12",
+    scrollBottom: "M4 20h16M5 10l7 6 7-6M12 15V3",
+    star: "M12 2l3 6.5 7 .9-5.2 5 1.4 7-6.2-3.5-6.2 3.5 1.4-7-5.2-5 7-.9z",
+    like: "M12 21L4 13C-2 6 7 0 12 6c5-6 14 0 8 7z",
+    coin: "M21 12a9 9 0 11-18 0 9 9 0 0118 0zM9 8l3 4 3-4m-6 5h6m-3-1v5",
+    share: "M14 4l8 7-8 7v-4q-8-1-12 6Q3 8 14 8z",
+    comments: "M4 4h16q2 0 2 2v9q0 2-2 2H10l-5 4v-4H4q-2 0-2-2V6q0-2 2-2zM7 9h10m-10 4h6",
+    follow: "M12 7a4 4 0 11-8 0 4 4 0 018 0zM2 20q0-6 6-6t6 6m2-10h6m-3-3v6",
+    danmaku: "M3 4h18v16H3zM6 9h5m4 0h3M9 14h9",
+    nextVideo: "M4 5l11 7-11 7zM19 5v14",
+    prevVideo: "M20 5L9 12l11 7zM5 5v14",
+    pageUp: "M5 12l7-7 7 7M5 20l7-7 7 7",
+    pageDown: "M5 4l7 7 7-7M5 12l7 7 7-7",
+    checked: "M21 12a9 9 0 11-18 0 9 9 0 0118 0zM8 12l3 3 5-6",
+    unchecked: "M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
+    scroll: "M12 3v18M7 8l5-5 5 5M7 16l5 5 5-5",
+    input: "M3 7h18v10H3zM7 10v4",
+    focus: "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5M12 9v6m-3-3h6",
+    restore: "M3 10a9 9 0 119 11 9 9 0 01-8-5M3 4v6h6"
+  };
+  Object.assign(GLYPHS, {
+    collect: GLYPHS.star, fav: GLYPHS.star, favoriteCurrent: GLYPHS.star, removeFavorite: GLYPHS.closeTab,
+    nextEpisode: GLYPHS.nextVideo, rail: GLYPHS.sidebar, close: GLYPHS.closeTab,
+    previousRecent: GLYPHS.historyBack, googleSearch: GLYPHS.search
+  });
+
+  // Dark glass sits on video and dark pages, light glass on light pages. Only the outer shell bends
+  // and blurs what is behind it; everything inside is a plain translucent fill.
+  // The host lives in the page's own tree, where a rule as broad as `div{font-size:14px}` would win
+  // over `:host`. Important declarations of a shadow tree beat every rule of the page instead.
+  const GLASS_STYLE = `
+    :host{all:initial!important;direction:ltr!important;display:block!important;position:fixed!important;
+      z-index:2147483647!important;pointer-events:none!important;
+      font:500 20px/1.4 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif!important;-webkit-font-smoothing:antialiased!important}
+    :host([hidden]:not([data-leaving])),[hidden]{display:none!important}
+    :host([data-leaving]){display:block!important}
+    *{box-sizing:border-box}
+    .optics{position:absolute;width:0;height:0}
+    .glass{--ink:#fff;--soft:rgba(255,255,255,.93);--chip:rgba(255,255,255,.06);--line:rgba(255,255,255,.2);
+      --next:#fff;--next-ink:#0a48a8;--solid:#1a1d2b;
+      --tint:linear-gradient(160deg,rgba(255,255,255,.07),rgba(255,255,255,.01) 45%),rgba(28,30,44,.38);
+      --optics:saturate(1.35) brightness(.56);
+      --rim:linear-gradient(135deg,rgba(255,255,255,.9),rgba(255,255,255,.22) 26%,rgba(255,255,255,.07) 52%,rgba(255,255,255,.2) 78%,rgba(255,255,255,.62));
+      --glow:inset 0 0 26px rgba(255,255,255,.09),inset 0 1px 1px rgba(255,255,255,.28);
+      --cast:0 24px 70px rgba(0,0,0,.42),0 4px 16px rgba(0,0,0,.24);
+      position:relative;isolation:isolate;color:var(--ink);color-scheme:dark;background:var(--tint);
+      border-radius:calc(var(--radius)*1px);box-shadow:var(--cast),var(--glow);
+      backdrop-filter:blur(5px) url(#shell) var(--optics)}
+    .glass[data-tone=light]{--ink:#0b1424;--soft:rgba(11,20,36,.86);--chip:rgba(255,255,255,.66);--line:rgba(18,40,82,.13);
+      --next:#075dcc;--next-ink:#fff;--solid:#f4f7fd;
+      --tint:rgba(247,250,255,.56);
+      --optics:saturate(1.6) contrast(.78) brightness(1.18);
+      --rim:linear-gradient(135deg,#fff,rgba(255,255,255,.6) 30%,rgba(255,255,255,.25) 55%,rgba(255,255,255,.95));
+      --glow:inset 0 0 26px rgba(255,255,255,.55),inset 0 1px 1px #fff;
+      --cast:0 24px 64px rgba(20,38,74,.26),0 3px 12px rgba(20,38,74,.12);color-scheme:light}
+    .glass::after{content:"";position:absolute;inset:0;border-radius:inherit;padding:1.5px;pointer-events:none;background:var(--rim);
+      -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;
+      mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
+    :host([data-rehearsal]) .glass{opacity:.004}
+    @supports not (backdrop-filter:blur(1px)){.glass{background:var(--solid)}}
+    @media(prefers-reduced-transparency:reduce),(prefers-contrast:more),(forced-colors:active){
+      .glass{background:var(--solid);backdrop-filter:none}}
+    @media(prefers-contrast:more){.glass,.glass[data-tone=light]{--soft:var(--ink);--line:currentColor;outline:2px solid var(--ink)}}
+    @media(forced-colors:active){.glass{outline:2px solid CanvasText}.glass::after{display:none}}
+  `;
+  const PANEL_STYLE = GLASS_STYLE + `
+    :host{right:clamp(12px,2vw,32px)!important;top:50%!important;transform:translateY(-50%)!important}
+    .panel{--radius:36;--bezel:32;--depth:52;--row:56px;--side:12px;display:flex;flex-direction:column;
+      width:min(clamp(360px,31vw,400px),calc(100vw - 24px));max-height:calc(100vh - 32px);padding:20px var(--side) 14px;
+      transform-origin:100% 50%}
+    header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0;padding:0 8px 0 14px;flex:none}
+    h2{margin:0;font-size:25px;line-height:34px;letter-spacing:.02em;font-weight:700}
+    .counter{flex:none;margin:0;padding:3px 12px;border-radius:99px;background:var(--chip);
+      font-size:16px;line-height:22px;font-weight:600;font-variant-numeric:tabular-nums}
+    .rows{position:relative;min-height:0;margin:0 calc(-1*var(--side));padding:0 var(--side);overflow:hidden;outline:none;overflow-anchor:none;
+      -webkit-mask:linear-gradient(transparent,#000 var(--top,0px),#000 calc(100% - var(--bottom,0px)),transparent);
+      mask:linear-gradient(transparent,#000 var(--top,0px),#000 calc(100% - var(--bottom,0px)),transparent)}
+    .track{position:relative;padding-bottom:20px}
+    .row{position:relative;z-index:1;display:flex;align-items:center;gap:12px;min-height:var(--row);padding:7px 12px 7px 10px;
+      overflow-wrap:anywhere;transition:color .16s}
+    .row>span{min-width:0}
+    svg{flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+    .row>svg{width:36px;height:36px;padding:7px;border-radius:50%;background:var(--chip);transition:background .16s}
+    .row.selected{color:#fff;font-weight:600}
+    .row.selected>svg{background:rgba(0,24,84,.26);box-shadow:inset 0 0 0 1px rgba(255,255,255,.26)}
+    .selection-glass,.lens{position:absolute;top:0;left:0;right:0;border-radius:24px;pointer-events:none;
+      transition:translate var(--time) var(--ease),height var(--time) var(--ease)}
+    .selection-glass{background:linear-gradient(180deg,#0868df,#075dcc);
+      box-shadow:0 8px 20px -8px rgba(6,84,200,.8),inset 0 1px 0 rgba(255,255,255,.5),
+        inset 0 -8px 16px -8px rgba(255,255,255,.28),inset 0 0 0 .5px rgba(255,255,255,.4)}
+    .lens{z-index:2;opacity:0;backdrop-filter:url(#pill);
+      box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.5),inset 0 0 14px rgba(255,255,255,.35)}
+    .footer{flex:none;margin:8px 4px 0;padding:4px 10px;border-radius:14px;color:var(--soft);font-size:16px;line-height:24px;
+      overflow-wrap:anywhere}
+    .error{color:#fff;background:#b3261e}
+    @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+    @media(prefers-reduced-transparency:reduce),(prefers-contrast:more),(forced-colors:active){.lens{display:none}}
+    @media(forced-colors:active){
+      .selection-glass{forced-color-adjust:none;background:Highlight;box-shadow:none}
+      .row.selected{forced-color-adjust:none;color:HighlightText}}
+    @media(max-width:440px),(max-height:580px){
+      :host{font-size:18px!important}
+      .panel{--radius:24;--bezel:20;--depth:28;--row:44px;--side:10px;padding:12px var(--side) 10px;max-height:calc(100vh - 20px)}
+      h2{font-size:21px;line-height:28px}.counter{font-size:15px;line-height:20px}
+      .row{gap:10px;padding:4px 10px 4px 8px}.row>svg{width:32px;height:32px;padding:6px}
+      .footer{margin-top:4px;padding:2px 10px;font-size:14px;line-height:22px}
+    }
+  `;
+  const STATUS_STYLE = GLASS_STYLE + `
+    :host{right:20px!important;bottom:20px!important}
+    .glass{--radius:27;--bezel:20;--depth:16;max-width:min(550px,calc(100vw - 40px));padding:13px 22px;
+      font-size:17px;line-height:1.6;transform-origin:100% 100%;overflow-wrap:anywhere}
+    strong{margin-right:12px;font-weight:700;white-space:nowrap}
+    span{color:var(--soft)}
+  `;
+
+  // A damped spring as a CSS easing, so every motion runs without a script per frame.
+  function spring(response, damping, points = 36) {
+    const omega = 2 * Math.PI / response, decay = damping * omega, wave = omega * Math.sqrt(1 - damping ** 2);
+    const seconds = Math.log(400) / decay;
+    const stops = Array.from({ length: points + 1 }, (_, i) => {
+      const t = seconds * i / points;
+      return i === points ? 1 : +(1 - Math.exp(-decay * t) * (Math.cos(wave * t) + decay / wave * Math.sin(wave * t))).toFixed(4);
+    });
+    return { duration: Math.round(seconds * 1000), easing: `linear(${stops.join(",")})` };
+  }
+  // Reduced motion and invisible tabs go straight to the final state.
+  const quiet = () => document.hidden || matchMedia("(prefers-reduced-motion:reduce)").matches;
+  const solidGlass = () => matchMedia("(prefers-reduced-transparency:reduce),(prefers-contrast:more),(forced-colors:active)").matches;
+
+  function svgNode(tag, values, ...children) {
+    const node = document.createElementNS(SVG, tag);
+    for (const [name, value] of Object.entries(values)) node.setAttribute(name, value);
+    node.append(...children);
+    return node;
+  }
+  function glyph(name) {
+    return svgNode("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" },
+      svgNode("path", { d: GLYPHS[name] || GLYPHS.toggleGuide }));
+  }
+  const lensFilter = id => svgNode("filter", { id, x: 0, y: 0, width: 1, height: 1, filterUnits: "userSpaceOnUse",
+    primitiveUnits: "userSpaceOnUse", "color-interpolation-filters": "sRGB" },
+  svgNode("feImage", { x: 0, y: 0, width: 1, height: 1, preserveAspectRatio: "none", result: "map" }),
+  svgNode("feDisplacementMap", { in: "SourceGraphic", in2: "map", scale: 0, xChannelSelector: "R", yChannelSelector: "G" }));
+
+  // How far a ray is bent by the rounded edge of a glass slab (Snell's law), from rim to flat.
+  function refraction(bezel, depth, ior = 1.5) {
+    const surface = x => Math.pow(1 - Math.pow(1 - x, 4), .25);
+    const profile = Array.from({ length: 96 }, (_, i) => {
+      const x = (i + .5) / 96, step = .002;
+      const slope = (surface(Math.min(1, x + step)) - surface(Math.max(0, x - step))) / (2 * step);
+      const size = Math.hypot(slope, 1), nx = -slope / size, ny = -1 / size, eta = 1 / ior;
+      const bend = eta * ny + Math.sqrt(1 - eta * eta * (1 - ny * ny));
+      return Math.abs(-bend * nx / (eta - bend * ny)) * (surface(x) * bezel + depth);
+    });
+    const max = Math.max(...profile);
+    return { max, at: x => profile[Math.min(95, Math.floor(x * 96))] / max };
+  }
+  // The displacement map: red and green push pixels sideways, neutral grey leaves them alone. Only
+  // one quarter of the rim is computed, the rest is mirrored.
+  function lensMap(width, height, radius, bezel, depth) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    const image = context.createImageData(width, height), curve = refraction(bezel, depth);
+    const pixels = new Uint32Array(image.data.buffer).fill(0xff808080);
+    const put = (x, y, red, green) => { pixels[y * width + x] = (0xff800000 | green << 8 | red) >>> 0; };
+    for (let y = 0; y < Math.ceil(height / 2); y++) for (let x = 0; x < Math.ceil(width / 2); x++) {
+      if (x >= radius && y >= bezel) break;
+      const qx = radius - x - .5, qy = radius - y - .5, corner = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
+      const inside = radius - corner - Math.min(Math.max(qx, qy), 0);
+      if (inside >= bezel) continue;
+      const power = curve.at(Math.max(0, inside) / bezel) * 127;
+      const sx = Math.round((corner ? Math.max(qx, 0) / corner : qx > qy ? 1 : 0) * power);
+      const sy = Math.round((corner ? Math.max(qy, 0) / corner : qx > qy ? 0 : 1) * power);
+      const right = width - 1 - x, below = height - 1 - y;
+      put(x, y, 128 + sx, 128 + sy); put(right, y, 128 - sx, 128 + sy);
+      put(x, below, 128 + sx, 128 - sy); put(right, below, 128 - sx, 128 - sy);
+    }
+    context.putImageData(image, 0, 0);
+    return { href: canvas.toDataURL(), scale: (curve.max * 2).toFixed(1) };
+  }
+  const lensMaps = new Map();
+  // A handful of sizes come back all the time, so their maps are kept.
+  function fitLens(filter, width, height, radius, bezel, depth) {
+    const key = [width, height, radius, bezel, depth].join("x");
+    if (!width || !height || filter.dataset.key === key) return;
+    const map = lensMaps.get(key) || lensMap(width, height, Math.min(radius, height / 2), bezel, depth);
+    lensMaps.delete(key);
+    lensMaps.set(key, map);
+    if (lensMaps.size > 16) lensMaps.delete(lensMaps.keys().next().value);
+    const [image, displacement] = filter.children;
+    for (const node of [filter, image]) { node.setAttribute("width", width); node.setAttribute("height", height); }
+    image.setAttribute("href", map.href);
+    displacement.setAttribute("scale", map.scale);
+    filter.dataset.key = key;
+  }
+
+  // Brightness (0–1) and opacity of a computed colour. Notations other than rgb() go through a pixel.
+  function shade(color) {
+    let values = /^rgba?\(/.test(color) ? color.match(/[\d.]+/g).map(Number) : null;
+    if (!values) {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      values = [...context.getImageData(0, 0, 1, 1).data];
+      values[3] /= 255;
+    }
+    const [red, green, blue, alpha = 1] = values;
+    return { light: (red * .2126 + green * .7152 + blue * .0722) / 255, alpha };
+  }
+  // What shows where no element paints a background.
+  function canvasLight() {
+    if (document.fullscreenElement) return 0;
+    for (const node of [document.documentElement, document.body]) {
+      const { light, alpha } = node ? shade(getComputedStyle(node).backgroundColor) : { alpha: 0 };
+      if (alpha > .5) return light;
+    }
+    // Before the page has a body its colours are unknown, so follow the system for the moment.
+    const scheme = document.body ? getComputedStyle(document.documentElement).colorScheme : "light dark";
+    const dark = /dark/.test(scheme) && (!/light/.test(scheme) || matchMedia("(prefers-color-scheme:dark)").matches);
+    return dark ? 0 : 1;
+  }
+  function toneBehind(box) {
+    const canvas = canvasLight();
+    let dark = 0;
+    for (const x of [.15, .5, .85]) for (const y of [.1, .35, .65, .9]) {
+      let light = 0, left = 1;
+      for (const node of document.elementsFromPoint(box.left + box.width * x, box.top + box.height * y)) {
+        if (/^(video|canvas)$/i.test(node.tagName)) { left = 0; break; }
+        const paint = shade(getComputedStyle(node).backgroundColor);
+        light += left * paint.alpha * paint.light;
+        left *= 1 - paint.alpha;
+        if (left < .05) break;
+      }
+      if (light + left * canvas < .5) dark++;
+    }
+    return dark < 6 ? "light" : "dark";
+  }
+
+  // One sheet of glass: `host` is the positioned element, `box` the visible part in its shadow root.
+  // `hidden` keeps its meaning for scripts and is set the moment something closes; `data-leaving`
+  // only keeps the pixels on screen while they fade.
+  function createGlass(host, shadow, box, from) {
+    const shell = lensFilter("shell");
+    const optics = svgNode("svg", { class: "optics", "aria-hidden": "true" }, shell);
+    shadow.append(optics);
+    box.classList.add("glass");
+    box.lang = "zh-CN";
+    let timer = 0, size = "";
+    // The tone is settled when the glass appears and stays while it is open. Only a page that was
+    // still loading at that point is judged again once its own colours are there.
+    if (document.readyState !== "complete") {
+      const settle = () => { if (!host.hidden) judge(); };
+      document.addEventListener("DOMContentLoaded", settle, { once: true });
+      window.addEventListener("load", settle, { once: true });
+    }
+    function judge() { box.dataset.tone = toneBehind(host.getBoundingClientRect()); }
+    // Bends the rim to the current size. Returns whether that size changed.
+    function fit() {
+      const { offsetWidth: width, offsetHeight: height } = box, style = getComputedStyle(box), before = size;
+      size = `${width}x${height}`;
+      if (style.backdropFilter !== "none") {
+        fitLens(shell, width, height, ...["--radius", "--bezel", "--depth"].map(name => parseFloat(style.getPropertyValue(name))));
+      }
+      return size !== before;
+    }
+    function clear() {
+      clearTimeout(timer);
+      for (const animation of box.getAnimations()) animation.cancel();
+      host.removeAttribute("data-leaving");
+    }
+    // Makes the host measurable again. Draw its content next, then call enter().
+    function reveal() {
+      if (!host.hidden) return false;
+      clear();
+      host.hidden = false;
+      return true;
+    }
+    function enter(animate = true) {
+      fit();
+      judge();
+      if (!animate || quiet()) return;
+      box.animate([{ opacity: 0, offset: 0 }], { duration: LEAVE, easing: "ease-out" });
+      box.animate([{ scale: .86, translate: from }, { scale: 1, translate: "0 0" }], ENTER);
+    }
+    function leave(animate = true) {
+      if (host.hidden) return;
+      const fade = animate && host.isConnected && !quiet();
+      if (fade) host.dataset.leaving = "";
+      host.hidden = true;
+      if (!fade) { clear(); return; }
+      box.animate([{ opacity: 0, scale: .95 }], { duration: LEAVE, easing: "ease-in", fill: "forwards" });
+      timer = setTimeout(clear, LEAVE);
+    }
+    function pop() { if (!quiet()) box.animate([{ scale: .94 }, { scale: 1 }], ENTER); }
+    return { optics, judge, fit, reveal, enter, leave, pop };
+  }
+
+  // The highlight, the reusable rows and the scrolling shared by both lists. The highlight element
+  // lives as long as the list, and rows are reused by id, so a redraw never restarts their motion.
+  function createList(rows, glass) {
+    const track = document.createElement("div"), fill = document.createElement("div"), lens = document.createElement("div");
+    track.className = "track";
+    track.setAttribute("role", "none");
+    fill.className = "selection-glass";
+    lens.className = "lens";
+    for (const node of [fill, lens]) node.setAttribute("aria-hidden", "true");
+    track.append(fill, lens);
+    rows.append(track);
+    const pill = lensFilter("pill");
+    glass.optics.append(pill);
+    const parts = new Map();
+    let active = null, measured = "", glide = null, bounced = false;
+    pace(SLIDE);
+
+    function pace({ duration, easing }) {
+      rows.style.setProperty("--time", `${duration}ms`);
+      rows.style.setProperty("--ease", easing);
+    }
+    // A reusable node by id; `build` fills it again only when its signature changed.
+    function part(id, signature, build) {
+      let entry = parts.get(id);
+      if (!entry) parts.set(id, entry = { node: document.createElement("div"), signature: null });
+      if (entry.signature !== signature) { entry.signature = signature; build(entry.node); }
+      return entry.node;
+    }
+    // Reinserting a node would cancel its transitions, so nodes already in order stay untouched.
+    function arrange(parent, nodes) {
+      const wanted = new Set(nodes);
+      for (const child of [...parent.children]) if (!wanted.has(child)) child.remove();
+      let next = parent.firstChild;
+      for (const node of nodes) {
+        if (node === next) next = next.nextSibling;
+        else parent.insertBefore(node, next);
+      }
+    }
+    function draw(nodes) {
+      arrange(track, [fill, ...nodes, lens]);
+      for (const [id, { node }] of parts) if (!track.contains(node)) parts.delete(id);
+    }
+    // The scroll position is final at once, so an interrupted move, a hit test or a screen reader
+    // always sees the real place. The track then glides in from where it was, in step with the
+    // highlight, which uses the same duration and easing.
+    function select(node, { held = false, still = false, center = false } = {}) {
+      const moved = node !== active;
+      for (const row of track.querySelectorAll(".row")) {
+        row.classList.toggle("selected", row === node);
+        row.setAttribute("aria-selected", String(row === node));
+      }
+      fill.hidden = lens.hidden = !node;
+      if (!node) { active = null; measured = ""; return; }
+      const top = node.offsetTop, height = node.offsetHeight, width = node.offsetWidth;
+      const view = rows.clientHeight, end = Math.max(0, track.offsetHeight - view);
+      const place = [top, height, width, view, end].join();
+      if (!moved && place === measured) return;
+      const jump = still || !moved || !active || quiet();
+      active = node;
+      measured = place;
+      bounced = false;
+      const before = rows.scrollTop;
+      const lag = jump ? 0 : parseFloat(getComputedStyle(track).translate.split(" ")[1]) || 0;
+      glide?.cancel();
+      // Keep a glimpse of the neighbour, and the heading above the first row.
+      const room = Math.min(height + 18, Math.max(0, (view - height) / 2));
+      let target = before;
+      if (center) target = top - (view - height) / 2;
+      else if (node === track.querySelector(".row")) target = 0;
+      else if (top - room < before) target = top - room;
+      else if (top + height + room > before + view) target = top + height + room - view;
+      target = Math.round(Math.max(0, Math.min(end, target)));
+      pace(held ? HELD : SLIDE);
+      for (const layer of [fill, lens]) {
+        if (jump) layer.style.transition = "none";
+        layer.style.translate = `0 ${top}px`;
+        layer.style.height = `${height}px`;
+      }
+      rows.scrollTop = target;
+      rows.style.setProperty("--top", target > 1 ? "18px" : "0px");
+      rows.style.setProperty("--bottom", target < end - 1 ? "18px" : "0px");
+      if (jump) {
+        fill.getBoundingClientRect();
+        fill.style.transition = lens.style.transition = "";
+        fitLens(pill, width, height, 24, 16, 10);
+        return;
+      }
+      const shift = rows.scrollTop - before + lag;
+      if (shift) glide = track.animate([{ translate: `0 ${shift}px` }, { translate: "0 0" }], held ? HELD : SLIDE);
+      if (held) return;
+      fitLens(pill, width, height, 24, 16, 10);
+      stretch([fill, lens], ".97 1.17", "1.012 .96");
+      lens.animate([{ opacity: 0 }, { opacity: 1, offset: .12 }, { opacity: 1, offset: .5 }, { opacity: 0 }], SLIDE.duration);
+    }
+    // A moving drop gets longer `along` its way, overshoots a little while `settling` and rests.
+    function stretch(layers, along, settling) {
+      if (quiet()) return;
+      for (const layer of layers) {
+        layer.animate([{ scale: "1 1" }, { scale: along, offset: .24 }, { scale: settling, offset: .58 }, { scale: "1 1" }],
+          { duration: SLIDE.duration, easing: "ease-out" });
+      }
+    }
+    // A held key reports the end of the list once, not on every repeat.
+    function bounce(step, repeat) {
+      if (repeat && bounced) return;
+      bounced = true;
+      if (quiet() || !active) return;
+      for (const node of [fill, active]) {
+        node.animate([{ transform: "none" }, { transform: `translateY(${step * 8}px)`, offset: .35 }, { transform: "none" }],
+          { duration: 240, easing: "ease-out" });
+      }
+    }
+    function press() {
+      if (quiet() || !active) return;
+      fill.animate([{ scale: 1 }, { scale: .95, filter: "brightness(1.25)", offset: .4 }, { scale: 1 }], { duration: 200, easing: "ease-out" });
+    }
+    function fade() { if (!quiet()) track.animate([{ opacity: 0, offset: 0 }], { duration: LEAVE, easing: "ease-out" }); }
+    function slide(direction) {
+      if (quiet()) return;
+      fade();
+      track.animate([{ transform: `translateX(${direction * 34}px)` }, { transform: "none" }], ENTER);
+    }
+    function reset() { active = null; measured = ""; }
+    return { part, arrange, draw, select, stretch, bounce, press, fade, slide, reset };
+  }
+
+  // The hint in the lower right corner of every supported page.
+  function createStatus(id) {
+    const host = document.createElement("div");
+    host.id = id;
+    host.hidden = true;
+    const shadow = host.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = STATUS_STYLE;
+    const box = document.createElement("div");
+    box.setAttribute("role", "status");
+    const title = document.createElement("strong");
+    const detail = document.createElement("span");
+    box.append(title, detail);
+    shadow.append(style, box);
+    const glass = createGlass(host, shadow, box, "0 16px");
+    const born = performance.now();
+    // Saved settings arrive moments after the page starts; correcting the hint must not animate.
+    const settled = () => document.readyState === "complete" && performance.now() - born > ENTER.duration;
+    window.addEventListener("resize", () => { if (!host.hidden) { glass.fit(); glass.judge(); } });
+    function paint(name, text, hidden) {
+      const parent = document.fullscreenElement || document.documentElement;
+      const moved = host.parentElement !== parent, renamed = title.textContent !== name;
+      if (moved) parent.append(host);
+      if (renamed) title.textContent = name;
+      const changed = renamed || detail.textContent !== text;
+      if (detail.textContent !== text) detail.textContent = text;
+      if (hidden) glass.leave(settled());
+      else if (glass.reveal()) glass.enter(settled());
+      else {
+        if (changed) glass.fit();
+        if (moved || renamed) glass.judge();
+      }
+    }
+    return { host, paint };
+  }
+
   return { ACTIONS, DOUBLE_ACTIONS, SHORTS_DOUBLE_ACTIONS, DOUBLE_LABELS, SEQUENCE_ACTIONS, SEQUENCE_GROUPS,
-    PANEL_FRAME, PIN_LIMIT, pinKey, videoSite, commandCatalog, normalizePins,
+    PANEL_STYLE, SLIDE, ENTER, LEAVE, glyph, solidGlass, toneBehind, createGlass, createList, createStatus,
+    PIN_LIMIT, pinKey, videoSite, commandCatalog, normalizePins,
     DOUYIN_SEQUENCE_ACTIONS, DOUYIN_SEQUENCE_GROUPS, VIDEO_SEQUENCE_ACTIONS, VIDEO_SEQUENCE_GROUPS, BROWSER_GROUPS, FAVORITES_KEY,
     SYSTEM_MAP_KEY, SYSTEM_LIMITS, SYSTEM_KEYS, SYSTEM_MODIFIERS, SYSTEM_LABELS, SYSTEM_PRESETS,
     safeWebUrl, safeIconUrl, faviconUrl, iconLetter, buildIcon, normalizeFavorites, cloneDefaults, chord, label, validate, normalize,
